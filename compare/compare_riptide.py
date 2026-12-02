@@ -329,7 +329,9 @@ def crossmatch(a, b, T, tol_bins):
 #     the depth and the resolution at a given frequency are whatever the ladder
 #     gives (b=36 at 3 Hz, b=109 at 1 Hz on the reference observation).
 #   * we fold every frequency below `hifreq` SIX times (k=1..6, 120..20 bins),
-#     because each decimation covers [k*lofreq, k*hifreq] and those overlap.
+#     because each decimation covers [lofreq, k*hifreq] and those overlap.
+#     (Rung k's start was k*lofreq until 2026-12; the base grid now reaches
+#     down to lofreq/maxdecim so that every rung covers [lofreq, hifreq].)
 #     That is our harmonic-sum ladder, and it is not redundant: the 7.1185 Hz
 #     pulsar scores 12.97 at k=6 (10 harmonics) but only 11.89 with k=1 alone.
 #   * riptide's boxcar bank is built from `bins_min` and reused for every
@@ -395,20 +397,29 @@ def riptide_work(N, tsamp, pmin, pmax, bmin, bmax, ducy_max=0.3, wtsp=1.5):
 
 
 def coherent_work(T, lofreq, hifreq, nharms, maxdecim, hidr, maxfrac=0.3, fsp=1.5):
-    """Work counters for our search, from the same quantities the CLI is given."""
+    """Work counters for our search, from the same quantities the CLI is given.
+
+    Rung k folds every base trial in [lofreq, hifreq] plus the fill-in trials
+    in [lofreq/k, min(lofreq, hifreq/k)), which put its reported band's lower
+    edge at lofreq (`base_grid_start` in src/search.jl).
+    """
     lodr = hidr / nharms
     ntrials = math.floor((hifreq * T - lofreq * T) / lodr) + 1
     ks = [k for k in range(1, maxdecim + 1) if nharms // k >= 2]
     binsum = 0.0
     bcops = 0.0
+    nprof = 0
     stages = []
     for k in ks:
         nbins = 2 * (nharms // k)
         nw = len(width_bank(nbins, maxfrac, fsp))
-        binsum += ntrials * nbins
-        bcops += ntrials * nbins * nw
-        stages.append((k, nbins, nw, k * lofreq, k * hifreq))
-    return dict(trials=ntrials, profiles=ntrials * len(ks), bins=binsum,
+        fill = max(0.0, (min(lofreq, hifreq / k) - lofreq / k) * T / lodr)
+        nk = ntrials + fill
+        nprof += nk
+        binsum += nk * nbins
+        bcops += nk * nbins * nw
+        stages.append((k, nbins, nw, lofreq, k * hifreq))
+    return dict(trials=ntrials, profiles=nprof, bins=binsum,
                 bcops=bcops, lodr=lodr, stages=stages)
 
 

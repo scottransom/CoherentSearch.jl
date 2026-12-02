@@ -1380,7 +1380,8 @@ function _region!(::CUDABackend, ft::FFTFile, params::SearchParams,
                   Nprof::Integer, nchunks::Integer, nt::Integer,
                   cstarts::AbstractVector{Int};
                   threshold::Real, norm, metricstats, progress::Symbol,
-                  dplans::AbstractVector)
+                  dplans::AbstractVector, band::CoherentSearch.BandMask = CoherentSearch.BandMask(),
+                  cneed::Union{Nothing,AbstractVector{Bool}} = nothing)
     params.sigma === :analytic || error(
         "the CUDA backend requires sigma = :analytic; the measured scale is a " *
         "per-chunk MAD with no device implementation yet (docs/gpu_design.md stage 4)")
@@ -1444,7 +1445,9 @@ function _region!(::CUDABackend, ft::FFTFile, params::SearchParams,
             Hk = gc.Hk[i]
             for j in 1:nv[i]
                 hm[j, i] > thr || continue             # Float32 compare: no conversion
-                rf = k * (rs + (j - 1) * lodr)
+                rb = rs + (j - 1) * lodr
+                CoherentSearch.scored(band, k, rb) || continue   # see `BandMask`
+                rf = k * rb
                 push!(cands, Candidate(rf / ft.T, Float64(hm[j, i]), rf, Hk))
             end
         end
@@ -1452,6 +1455,8 @@ function _region!(::CUDABackend, ft::FFTFile, params::SearchParams,
     end
 
     for c in 1:nchunks
+        # A chunk no rung scores (below lofreq; see `base_grid_start`).
+        cneed === nothing || cneed[c] || continue
         b = 1 + (c - 1) % 2
         # Chunk bounds come from `cstarts`, not from `c * Nprof`: forced splits
         # at harmonic-availability changes keep `filled` correct for every trial

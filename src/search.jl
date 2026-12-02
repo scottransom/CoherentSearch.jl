@@ -1896,6 +1896,33 @@ end
 end
 
 """
+    BandMask(rbase, rfloor, rceil)
+
+Which trials each rung of the decimation ladder scores, in Fourier bins.  Rung
+`k` scores base trial `rf` (reporting `k·rf`) when `rf ≥ rbase`, which is the
+ordinary search, or when `rfloor ≤ k·rf ≤ rceil`, which fills in the searched
+band `[lofreq, hifreq]` from base trials below `lofreq`.  See
+[`base_grid_start`](@ref) for why those trials exist.  The default mask scores
+everything.
+"""
+struct BandMask
+    rbase::Float64
+    rfloor::Float64
+    rceil::Float64
+end
+BandMask() = BandMask(-Inf, -Inf, Inf)
+
+@inline scored(b::BandMask, k::Integer, rf::Real) =
+    rf >= b.rbase || (b.rfloor <= k * rf <= b.rceil)
+
+# Whether any rung in `ks` scores a trial in `[ra, rb]` (the base trials of one
+# chunk).  Chunks that none does are skipped outright.
+function chunk_needed(b::BandMask, ks, ra::Real, rb::Real)
+    rb >= b.rbase && return true
+    return any(k -> k * rb >= b.rfloor && k * ra <= b.rceil, ks)
+end
+
+"""
     decim_pass!(out, ws, db, ft, params, rstart, lodr, n; threshold, block, stats)
 
 Harmonic-decimation multi-frequency pass for factor `db.k`: re-use the base
@@ -1904,7 +1931,8 @@ harmonic amplitudes already in `ws.ftprofs` to fold at `k·rf` for each of the
 harmonic into `db`'s compact stack, inverse-FFTs all `n` decimated profiles at
 once, and appends above-`threshold` [`Candidate`](@ref)s (tagged with `Hₖ`
 harmonics) to `out`.  Trials whose decimated fundamental `k·rf` reaches Nyquist
-are skipped.  Nearly free relative to the interpolation the base pass paid.
+are skipped, and so are those that `band` (a [`BandMask`](@ref)) does not score
+for this rung.  Nearly free relative to the interpolation the base pass paid.
 
 When a `stats` sink (a `Vector{BlockMetricStats}`) is passed, every folded
 trial's (raw) metric is gathered into a [`BlockMetricStats`](@ref) for this
@@ -1919,7 +1947,8 @@ function decim_pass!(out::Vector{Candidate}, ws::Workspace, db::DecimBuf, ft::FF
                      threshold::Real=params.threshold, block::Integer=0,
                      stats::Union{Nothing,Vector{BlockMetricStats}}=nothing,
                      hist::Union{Nothing,MetricHistogram}=nothing,
-                     norm::Union{Nothing,MetricNorm}=nothing, exactcut::Real=-Inf)
+                     norm::Union{Nothing,MetricNorm}=nothing, exactcut::Real=-Inf,
+                     band::BandMask=BandMask())
     k = db.k
     Hk = db.Hk
     nbins = 2Hk
@@ -1953,9 +1982,14 @@ function decim_pass!(out::Vector{Candidate}, ws::Workspace, db::DecimBuf, ft::FF
                         db.bcwidths, nbins, invsigma, shape, Float64(exactcut))
     end
     mbuf = stats === nothing ? nothing : Float64[]     # gather metrics if requested
+    jfirst = jlast = 0                                # scored trial span (stats)
     @phase 9 @inbounds for j in 1:n
-        r_dec = k * (rstart + (j - 1) * lodr)
+        rf = rstart + (j - 1) * lodr
+        r_dec = k * rf
         r_dec < nyq || continue                       # fundamental past Nyquist
+        scored(band, k, rf) || continue               # outside this rung's band
+        jfirst == 0 && (jfirst = j)
+        jlast = j
         mval = db.bcbatch.mvals[j]
         if mbuf !== nothing
             push!(mbuf, mval)
@@ -1968,9 +2002,10 @@ function decim_pass!(out::Vector{Candidate}, ws::Workspace, db::DecimBuf, ft::FF
         end
     end
     if mbuf !== nothing && !isempty(mbuf)
-        # Valid trials are the prefix j=1..length(mbuf) (r_dec increases with j).
-        flo = k * rstart / ft.T
-        fhi = k * (rstart + (length(mbuf) - 1) * lodr) / ft.T
+        # Scored trials span j = jfirst … jlast (the band mask trims the
+        # front, and Nyquist the back).
+        flo = k * (rstart + (jfirst - 1) * lodr) / ft.T
+        fhi = k * (rstart + (jlast - 1) * lodr) / ft.T
         # `ngoodbins` is a recorded diagnostic, not an input to the metric, so it
         # is computed here rather than every chunk.
         ngood = chunk_ngoodbins(ft, Hk, k * rmean)
@@ -2020,7 +2055,9 @@ end
 # The parallel candidate-finding region, shared by both search passes.
 #
 # Runs the chunk-parallel loop once over `[r_lo, r_hi]`, returning the
-# above-`threshold` candidates.  If `metricstats` is set it accumulates the
+# above-`threshold` candidates.  Each rung scores only the trials `band` allows
+# (see `BandMask` and `base_grid_start`), and chunks with `cneed[c] == false`
+# are skipped.  If `metricstats` is set it accumulates the
 # per-block / per-(k,window) diagnostics (on the *raw* metric); if `norm` is set
 # each trial's metric is normalised to a significance before the threshold test
 # and that significance is what the candidate records.  Both `search` passes call
@@ -2034,7 +2071,8 @@ function _search_region!(ft::FFTFile, params::SearchParams,
                          cstarts::AbstractVector{Int};
                          threshold::Real, norm::Union{Nothing,MetricNorm},
                          metricstats::Union{Nothing,MetricStats}, progress::Symbol,
-                         dplans::AbstractVector)
+                         dplans::AbstractVector, band::BandMask=BandMask(),
+                         cneed::Union{Nothing,AbstractVector{Bool}}=nothing)
     collect_stats = metricstats !== nothing
     # Hoisted out of the chunk loop: a `Symbol` compare per chunk would be free,
     # but making it a `Bool` here keeps the hot branch trivially predictable.
@@ -2048,10 +2086,12 @@ function _search_region!(ft::FFTFile, params::SearchParams,
     # Decimation factors present (base pass = k=1, plus each Workspace DecimBuf).
     statks = collect_stats ? sort!(unique(vcat(1, [db.k for db in workspaces[1].decims]))) : Int[]
     # Log-spaced searched-frequency window edges per k (searched freq of a k-fold
-    # is k·f, so k's band is k× the base band).  One histogram per (k, window).
+    # is k·f; the band mask keeps it at or above `band.rfloor`).  One histogram
+    # per (k, window).
     nwin = collect_stats ? metricstats.nwin : 0
     wedges = collect_stats ?
-        Dict(k => _logedges(k * r_lo / ft.T, k * r_hi / ft.T, nwin) for k in statks) :
+        Dict(k => _logedges(max(k * r_lo, band.rfloor) / ft.T, k * r_hi / ft.T, nwin)
+             for k in statks) :
         Dict{Int,Vector{Float64}}()
     results = Vector{Vector{Candidate}}(undef, nt)
     statparts = collect_stats ? Vector{Vector{BlockMetricStats}}(undef, nt) : nothing
@@ -2074,6 +2114,11 @@ function _search_region!(ft::FFTFile, params::SearchParams,
             P = eltype(ws.profs)
             c = t
             while c <= nchunks
+                if cneed !== nothing && !cneed[c]   # no rung scores any trial here
+                    atomic_add!(done, 1)
+                    c += nt
+                    continue
+                end
                 i0 = cstarts[c]
                 n = (c < nchunks ? cstarts[c + 1] : Int(total)) - i0
                 rstart = r_lo + i0 * lodr
@@ -2095,23 +2140,28 @@ function _search_region!(ft::FFTFile, params::SearchParams,
                 # Whole (narrow) block → one window, keyed by its centre freq.
                 basehist = collect_stats ?
                     hists[1][_window_index(wedges[1], rmean / ft.T)] : nothing
+                nsc = 0                     # trials scored (k = 1 scores rf ≥ lofreq)
+                jfirst = 0
                 @phase 5 for j in 1:n
+                    rf = rstart + (j - 1) * lodr
+                    scored(band, 1, rf) || continue # below the band: only k > 1 use it
                     metric = ws.bcbatch.mvals[j]
+                    nsc += 1
+                    jfirst == 0 && (jfirst = j)
                     if collect_stats
-                        mbuf[j] = metric
+                        mbuf[nsc] = metric
                         _hist_push!(basehist, metric)
                     end
-                    rf = rstart + (j - 1) * lodr
                     score = norm === nothing ? metric : _normalize(norm, 1, rf / ft.T, metric)
                     if score > threshold
                         push!(out, Candidate(rf / ft.T, score, rf, params.nharms))
                     end
                 end
-                if collect_stats
-                    flo = rstart / ft.T
+                if collect_stats && nsc > 0
+                    flo = (rstart + (jfirst - 1) * lodr) / ft.T
                     fhi = (rstart + (n - 1) * lodr) / ft.T
                     ngood = chunk_ngoodbins(ft, params.nharms, rmean)   # diagnostic only
-                    push!(stats, _block_stats(c, 1, params.nharms, nbins, ngood, flo, fhi, mbuf[1:n]))
+                    push!(stats, _block_stats(c, 1, params.nharms, nbins, ngood, flo, fhi, mbuf[1:nsc]))
                 end
                 # Harmonic-decimation multi-frequency passes (k > 1), re-using the
                 # base harmonic amplitudes already in ws.ftprofs (see docs/decimation_design.md).
@@ -2120,7 +2170,7 @@ function _search_region!(ft::FFTFile, params::SearchParams,
                         hists[db.k][_window_index(wedges[db.k], db.k * rmean / ft.T)] : nothing
                     decim_pass!(out, ws, db, ft, params, rstart, lodr, n;
                                 threshold=threshold, block=c, stats=stats, hist=whist, norm=norm,
-                                exactcut=exactcut)
+                                exactcut=exactcut, band=band)
                 end
                 atomic_add!(done, 1)
                 # One task owns the display (avoids interleaved \r writes); it reads
@@ -2294,6 +2344,49 @@ function check_normalisation(ft::FFTFile)
 end
 
 """
+    base_grid_start(rfloor, r_hi, lodr, params) -> r_lo
+
+Where the base trial grid starts, given the searched band's lower edge `rfloor`
+(in bins).  Rung `k` of the decimation ladder folds at `k·rf` for every base
+trial `rf`, so a base grid starting at `rfloor` would start rung `k` at
+`k·rfloor`: below `maxdecim·lofreq` only the shallow rungs would run.  That is
+exactly where the ladder-pruned width bank ([`ladder_boxcar_widths`](@ref)) is
+unsafe, since it drops the wide boxcars from every rung but the shallowest on the
+premise that the shallowest one runs everywhere.  So the base grid starts at
+`rfloor/maxdecim`, and a [`BandMask`](@ref) lets rung `k` score a trial below
+`lofreq` only where `k·rf` lands inside `[lofreq, hifreq]`.  Every rung then
+covers the whole searched band, and nothing outside the old coverage is added
+(above `hifreq`, rung `k` still covers `[k·lofreq, k·hifreq]`).
+
+When `hifreq ≥ maxdecim·lofreq`, as in every default and preset, all of the
+extra trials are used and the extra work is `(1 − 1/maxdecim)·lofreq` of
+fundamentals, under 0.1% of a default search.  A narrow band far from zero
+needs only `[lofreq/k, hifreq/k]` for each `k`, and the chunks that no rung
+scores are skipped, so it costs at most `Σₖ 1/k` of the band (1.45x at
+`maxdecim = 6`) rather than the whole span down to `lofreq/maxdecim`.
+
+The shift is a whole number of trial steps, rounded up to a multiple of
+`lcm(DIRECT_GROUP_V, q)` (`q` the trial-grid denominator, `2·nharms` at the
+default `hidr`).  That keeps every trial at or above `rfloor` exactly where it
+was, with the same interpolation phase residue and the same trial-group
+anchoring, so its metric is bit-identical to an unshifted search.  It costs at
+most a few bins of extra base trials.  With no ladder (`maxdecim = 1`) nothing
+moves.  The rounded shift is dropped for the exact minimum if it would take the
+grid to or below zero.
+"""
+function base_grid_start(rfloor::Real, r_hi::Real, lodr::Real, params::SearchParams)
+    kmax = maximum(params.decimations)
+    (kmax > 1 && r_hi > rfloor && rfloor > 0) || return float(rfloor)
+    nmin = ceil(Int, rfloor * (1 - 1 / kmax) / lodr - 1e-9)
+    nmin <= 0 && return float(rfloor)
+    rq = trial_grid_rational(lodr)
+    L = rq === nothing ? DIRECT_GROUP_V : lcm(DIRECT_GROUP_V, rq[2])
+    nshift = cld(nmin, L) * L
+    nshift * lodr < rfloor || (nshift = nmin)
+    return rfloor - nshift * lodr
+end
+
+"""
     search(ft, params; lofreq, hifreq, lobin, blocksize, threshold) -> Vector{Candidate}
 
 Run the full coherent harmonic-summing search over `[lofreq, hifreq]` Hz,
@@ -2363,6 +2456,15 @@ function search(ft::FFTFile, params::SearchParams=SearchParams();
         r_lo = float(lobin)
     end
     r_hi = hifreq * ft.T
+    # Every rung covers `[lofreq, hifreq]`.  Rung `k` reports `k·rf`, so the
+    # base grid must reach down to `lofreq/maxdecim`; `band` then says which of
+    # those trials each rung scores.  See `base_grid_start` and `BandMask`.
+    r_lo0 = r_lo
+    r_lo = base_grid_start(r_lo0, r_hi, lodr, params)
+    # A quarter step of slack on each edge: the trial that used to be trial 0
+    # now sits at `r_lo + nshift·lodr`, which can round a hair below `r_lo0`.
+    band = r_lo < r_lo0 ?
+        BandMask(r_lo0 - lodr / 4, r_lo0 - lodr / 4, r_hi + lodr / 4) : BandMask()
 
     total = max(0, floor(Int, (r_hi - r_lo) / lodr) + 1)
     total == 0 && return Candidate[]
@@ -2391,6 +2493,9 @@ function search(ft::FFTFile, params::SearchParams=SearchParams();
     # in any band where a harmonic crosses Nyquist (docs/gpu_design.md §4.14).
     cstarts = chunk_starts(dplans, ft, params, total, Nprof)
     nchunks = length(cstarts)
+    cneed = [chunk_needed(band, params.decimations, r_lo + cstarts[c] * lodr,
+                          r_lo + ((c < nchunks ? cstarts[c + 1] : total) - 1) * lodr)
+             for c in 1:nchunks]
     nt = backend isa CPUBackend ? max(1, min(nthreads(), nchunks)) : 1
     # `PATIENT` is worth ~9% of the decimated transforms and costs ~1 s of
     # planning, which the wisdom file amortises to nothing.  With no wisdom file
@@ -2416,6 +2521,11 @@ function search(ft::FFTFile, params::SearchParams=SearchParams();
     if verbose
         @printf(stderr, "Search: %d trials in %d chunks of %d over r = %.1f … %.1f bins (%.4f … %.4f Hz), %d thread(s)\n",
                 total, nchunks, Nprof, r_lo, r_hi, r_lo / ft.T, r_hi / ft.T, nt)
+        count(!, cneed) > 0 && @printf(stderr,
+            "  %d chunk(s) below lofreq skipped: no rung scores them\n", count(!, cneed))
+        r_lo < r_lo0 && @printf(stderr,
+            "  base grid starts %.1f bins below lofreq so that every rung's band starts at %.4f Hz\n",
+            r_lo0 - r_lo, r_lo0 / ft.T)
         let nofb = count(dp -> dp.P == 0, dplans)
             if nofb > 0
                 @printf(stderr, "  NOTE: %d harmonic(s) fell back to per-trial coefficients (hidr=%g is not a simple rational)\n",
@@ -2446,7 +2556,7 @@ function search(ft::FFTFile, params::SearchParams=SearchParams();
         _region!(backend, ft, params, workspaces, nbins, r_lo, r_hi, lodr,
                  total, Nprof, nchunks, nt, cstarts;
                  threshold=Inf, norm=nothing, metricstats=normstats, progress=progress,
-                 dplans=dplans)
+                 dplans=dplans, band=band, cneed=cneed)
         norm = build_metricnorm(normstats)
         @info "Built in-situ normalisation model; searching (pass 2/2)" windows=normstats.nwin
     end
@@ -2457,7 +2567,7 @@ function search(ft::FFTFile, params::SearchParams=SearchParams();
                      total, Nprof, nchunks, nt, cstarts;
                      threshold=threshold, norm=norm,
                      metricstats=(normalize ? nothing : metricstats), progress=progress,
-                     dplans=dplans)
+                     dplans=dplans, band=band, cneed=cneed)
 
     ntotal = length(cands)
     @info "Search complete; post-processing candidates" total_above_threshold=ntotal

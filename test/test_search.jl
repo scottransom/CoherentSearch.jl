@@ -1174,15 +1174,27 @@ end
     ft = FFTFile(EXAMPLE_FFT_RED)
     mk(sig) = SearchParams(nharms = 60, m = 16, precision = :f64,
                            decimations = decimation_set(60, 6), sigma = sig)
+    # No collapsing: both duplicate and harmonic removal would merge the two
+    # rungs' detections at the same `r`, and the comparison below is per rung.
     kw = (; lofreq = 9.98, hifreq = 10.05, threshold = 8.0,
-            progress = :none, wisdom = false)
+            progress = :none, wisdom = false, remove = false, harm_remove = false)
     meas = search(ft, mk(:measured); kw...)
     ana  = search(ft, mk(:analytic);  kw...)
     @test !isempty(meas) && !isempty(ana)
     bm, ba = argmax(c -> c.metric, meas), argmax(c -> c.metric, ana)
-    @test isapprox(bm.freq, ba.freq; atol = 1e-6)
-    @test bm.nharm == ba.nharm
     @test isapprox(bm.metric, ba.metric; rtol = 0.05)
+    # Compare rung by rung, not the overall winner.  Every rung covers the band
+    # (`base_grid_start`), and on this bright fixture k = 1 and k = 2 tie to ~0.1%
+    # at 10.0123 Hz, so the two σ estimators may crown different rungs.  Within a
+    # rung they must find the same trial.
+    near(cs, H) = filter(c -> c.nharm == H && abs(c.freq - 10.0123) < 0.01, cs)
+    for H in (60, 30)
+        m, a = near(meas, H), near(ana, H)
+        @test !isempty(m) && !isempty(a)
+        bmh, bah = argmax(c -> c.metric, m), argmax(c -> c.metric, a)
+        @test isapprox(bmh.freq, bah.freq; atol = 1e-6)
+        @test isapprox(bmh.metric, bah.metric; rtol = 0.05)
+    end
     # `:analytic` is the DEFAULT, so a params object that does not mention sigma
     # must reproduce the analytic arm exactly.
     @test search(ft, SearchParams(nharms = 60, m = 16, precision = :f64,
@@ -1210,4 +1222,42 @@ end
     m_red = argmax(c -> c.metric, search(red, mk(:measured); kw...)).metric
     a_red = argmax(c -> c.metric, search(red, mk(:analytic);  kw...)).metric
     @test isapprox(a_red, m_red; rtol = 0.05)
+end
+
+@testset "base_grid_start / BandMask: every rung covers [lofreq, hifreq]" begin
+    BM = CoherentSearch.BandMask
+    scored = CoherentSearch.scored
+    needed = CoherentSearch.chunk_needed
+    bgs = CoherentSearch.base_grid_start
+    p6 = SearchParams(nharms = 60, decimations = decimation_set(60, 6))
+    lodr = p6.hidr / p6.nharms
+    for rfloor in (209.7, 100.0, 1234.5678)
+        r_lo = bgs(rfloor, 10 * rfloor, lodr, p6)
+        # Reaches lofreq/maxdecim, by at most a few bins more ...
+        @test r_lo <= rfloor / 6 && r_lo > rfloor / 6 - 5
+        # ... in a whole number of lcm(V, q) steps, so every trial at or above
+        # lofreq keeps its interpolation residue and group anchoring.
+        nshift = (rfloor - r_lo) / lodr
+        @test isapprox(nshift, round(nshift); atol = 1e-6)
+        @test mod(round(Int, nshift), lcm(CoherentSearch.DIRECT_GROUP_V, 120)) == 0
+    end
+    # No ladder: nothing moves, so the equivalence gates see the old grid.
+    @test bgs(209.7, 2000.0, lodr, SearchParams(nharms = 60)) == 209.7
+    # Tiny lofreq: falls back to the exact minimum rather than crossing zero.
+    @test 0 < bgs(0.3, 100.0, lodr, p6) <= 0.05
+
+    # A wide band: rung k fills in [lofreq, k·lofreq) from below lofreq.
+    b = BM(100.0, 100.0, 1000.0)
+    @test scored(b, 1, 100.0) && scored(b, 6, 500.0)      # the ordinary search
+    @test !scored(b, 1, 50.0)                              # k = 1 never below lofreq
+    @test scored(b, 2, 50.0) && scored(b, 6, 16.7)         # the fill-in
+    @test !scored(b, 5, 16.7)                              # 83.5 < lofreq
+    # A narrow band [100, 110]: below lofreq only k·rf inside the band counts,
+    # so nothing is added above hifreq and the gaps between k-segments are skipped.
+    n = BM(100.0, 100.0, 110.0)
+    @test scored(n, 2, 52.0) && !scored(n, 2, 56.0)        # 112 > hifreq
+    @test !scored(n, 3, 52.0)                              # 156: not ours to add
+    @test needed(n, 1:6, 50.0, 55.0)                       # k = 2's segment
+    @test !needed(n, 1:6, 56.0, 60.0)                      # between k = 2 and k = 1
+    @test needed(n, 1:6, 99.0, 101.0)
 end

@@ -271,7 +271,8 @@ optimisation below (1.84x vs 1.26x on the same code and the same data).
   lands on (sawtoothing 20→120 within each cycle: `b = 36` at 3 Hz, `b = 109` at
   1 Hz, `b = 92` at 7.1 Hz — depth and resolution are what the ladder gives, not
   a choice). We fold every frequency below `hifreq` **six times**, because
-  decimation `k` covers `[k·lofreq, k·hifreq]` and those overlap. On the bench
+  decimation `k` covers `[lofreq, k·hifreq]` and those overlap (its start was
+  `k·lofreq` until the 2026-12 slow-end fix; see `base_grid_start`). On the bench
   config that is **2.81x the profiles, 2.47x the folded bins, 3.59x the boxcar
   (bins×widths) work** — measured, not estimated; `compare/compare_riptide.py`
   now prints this table before it times anything, so the ratio is never quoted
@@ -811,6 +812,18 @@ re-deriving them.
   9.98 → 7.92, `-t 8` 5.59 → 4.46, `-t 16` 3.36 → 2.66. It also deletes
   `Σₖ (Hₖ+1)·Nprof` complex words per workspace, which is why the win grows with
   thread count.
+- **FIXED 2026-12 (the AJ referee found it): the pruning below assumed every
+  rung folds every frequency, and below `maxdecim·lofreq` they did not** — rung
+  `k` started at `k·lofreq`, so a broad slow pulse lost its wide boxcars (modelled
+  19% at 10% duty below 0.2 Hz; measured 8.75 → 10.64 on an injection). The base
+  grid now starts at `lofreq/maxdecim` (`base_grid_start`), shifted by a whole
+  multiple of `lcm(DIRECT_GROUP_V, q)` trials so everything at or above `lofreq`
+  is bit-identical, and a `BandMask` lets rung `k` score a trial below `lofreq`
+  only where `k·rf ∈ [lofreq, hifreq]`; chunks no rung scores are skipped. Cost:
+  +0.18% work at the bench config; a narrow band far from zero pays up to
+  `Σₖ 1/k` (measured 1.98 → 2.78 s wall on 10–11 Hz). **The "0.00% loss" below
+  is also suspect** even with every rung running (~1.6–2% at 10–20% duty once
+  sub-bin phase is modelled) — re-derive before quoting it (referee plan F5).
 - **Done (2026-08-16): the ladder's redundant `(k, W)` corners are pruned —
   1.07x at `-t 1`, no measurable sensitivity cost** (`ladder_boxcar_widths`).
   A `W`-bin boxcar on an `M`-bin profile weights harmonic `h` by the Dirichlet
