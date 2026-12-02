@@ -1261,3 +1261,61 @@ end
     @test !needed(n, 1:6, 56.0, 60.0)                      # between k = 2 and k = 1
     @test needed(n, 1:6, 99.0, 101.0)
 end
+
+# The slow-end coverage pin (the AJ referee's bug).  Before 2026-12 rung `k`
+# started at `k·lofreq`, so below `maxdecim·lofreq` only the shallow rungs ran,
+# and `ladder_boxcar_widths` had already dropped the wide boxcars from them: a
+# broad pulse there lost ~20-40% of its S/N.  A synthetic normalised FFT keeps
+# this independent of the (too bright, un-normalised) bundled fixture.
+@testset "slow end: every rung covers [lofreq, maxdecim·lofreq), wide duty reachable" begin
+    mktempdir() do dir
+        T, dt = 2000.0, 0.01                  # Nyquist 50 Hz: 60 harmonics of 0.5 Hz fit
+        N = round(Int, T / dt)
+        nf = N ÷ 2
+        f0, fwhm = 0.12, 0.20                 # inside [0.1, 0.6): only k = 1 ran before
+        rng = MersenneTwister(20261202)
+        amps = ComplexF32.(randn(rng, ComplexF64, nf))   # mean power 1: normalised
+        amps[1] = 0
+        for h in 1:60
+            b = round(Int, h * f0 * T)        # 240·h: exactly on a bin
+            amps[b + 1] += ComplexF32(12.0 * exp(-(π * h * fwhm)^2 / (4 * log(2))) *
+                                      cis(0.7 * h))
+        end
+        path = joinpath(dir, "slow.fft")
+        write(path, amps)
+        write(joinpath(dir, "slow.inf"),
+              " Object being observed                      =  SLOW\n" *
+              " Epoch of observation (MJD)                 =  50000.0\n" *
+              " Number of bins in the time series          =  $N\n" *
+              " Width of each time series bin (sec)        =  $dt\n" *
+              " Dispersion measure (cm-3 pc)               =  0.0\n")
+        ft = FFTFile(path)
+        params = SearchParams(nharms = 60, decimations = decimation_set(60, 6))
+        lodr = params.hidr / params.nharms
+        kw = (; hifreq = 0.5, threshold = 6.0, harm_remove = false,
+                progress = :none, wisdom = false)
+
+        # Every rung scores trials down to lofreq, not to k·lofreq.
+        ms = MetricStats()
+        search(ft, params; kw..., lofreq = 0.1, metricstats = ms)
+        for k in 1:6
+            flo = minimum(b.flo for b in ms.blocks if b.k == k)
+            @test abs(flo - 0.1) <= 2k * lodr / T
+        end
+
+        # The pulse scores what it scores with lofreq far below it, where every
+        # rung ran even before the fix (0.12 > 6 × 0.01).
+        best(cs) = argmax(c -> c.metric,
+                          filter(c -> abs(c.freq - f0) < 1e-3, cs))
+        edge = best(search(ft, params; kw..., lofreq = 0.1))
+        ref  = best(search(ft, params; kw..., lofreq = 0.01))
+        @info "slow-end coverage" edge.metric edge.nharm ref.metric ref.nharm
+        @test ref.metric > 10                 # a real detection, not a noise peak
+        @test edge.metric >= 0.99 * ref.metric
+        # ... and it does so on a decimated rung: k = 1's pruned bank tops out at
+        # W = 6 of 120 bins, i.e. 5% duty.  (Not `measure_ducy`, which refolds
+        # with the FULL bank and so reads ~20% even from the old k = 1 detection.)
+        # Measured before the fix: 12.70 at k = 1 against 20.29 here.
+        @test edge.nharm <= 30
+    end
+end
