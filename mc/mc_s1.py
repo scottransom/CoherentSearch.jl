@@ -115,23 +115,25 @@ if not hasattr(MS.harmonic_label, "__wrapped__"):
     MS.harmonic_label = _h4
 
 
-def coh_related(f1, f2, T, numharm=16, tol=2.0):
+def coh_related(f1, f2, T, numharm=16, tol=0.5):
     """`CoherentSearch`'s own harmonic-family rule (`_harmonically_related` in
-    src/search.jl, numharm 16), at twice its 1-bin tolerance.
+    src/search.jl since c49f3c9: n, m <= min(16, floor(sqrt(r_lo))), 0.25 bins),
+    at twice its tolerance.
 
-    At 10-1000 turns this rule calls a large fraction of all frequency pairs
-    "related": it accepts any n/m with m, n <= 16 within m bins, i.e. a common
-    fundamental of only a few turns.  Two independent injections related this
-    way are reduced to one by our harmonic removal, so -- as the main MC already
-    does with its own, looser rule -- such pairs are not injected together.  This
-    keeps the MC's multiple injections from manufacturing losses.  It does NOT
-    hide the case that matters in real data, a single pulsar removed as a
-    "harmonic" of a stronger noise candidate: that still happens, and is scored.
+    Two independent injections related this way would be reduced to one by our
+    harmonic removal, so -- as the main MC already does with its own rule --
+    such pairs are not injected together.  This keeps the MC's multiple
+    injections from manufacturing losses.  It does NOT hide the case that
+    matters in real data, a pulsar removed as a "harmonic" of a stronger noise
+    candidate: that still happens, and is scored.  (Before c49f3c9 the rule
+    matched 36% of random pairs at 100 turns and this filter forced 2 injections
+    per realisation; it now matches ~3-6%.)
     """
     lo, hi = sorted((f1 * T, f2 * T))
-    for m in range(1, numharm + 1):
+    N = max(1, min(numharm, math.isqrt(int(lo))))
+    for m in range(1, N + 1):
         n = round(m * hi / lo)
-        if 1 <= n <= numharm and abs(m * hi - n * lo) <= tol * m:
+        if 1 <= n <= N and abs(m * hi - n * lo) <= tol * m:
             return True
     return False
 
@@ -320,7 +322,7 @@ def main(argv=None):
     ap.add_argument("--nworkers", type=int, default=1)
     ap.add_argument("--worker", type=int, default=0)
     ap.add_argument("--master-seed", type=int, default=20261205)
-    ap.add_argument("--injections", type=int, default=2)
+    ap.add_argument("--injections", type=int, default=6)
     ap.add_argument("--noise-every", type=int, default=10)
     ap.add_argument("--nsamp", type=int, default=NSAMP)
     ap.add_argument("--dt", type=float, default=DT)
