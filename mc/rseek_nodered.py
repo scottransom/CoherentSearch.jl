@@ -32,10 +32,23 @@ does not provide (it comes back with a standard deviation of ~1e-3).
 import sys
 from functools import partial
 
-import riptide.apps.rseek as R
-
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # `--riptide-site PATH` (first, optional): import riptide from PATH instead of
+    # the installed copy.  This is how S1 (2026-12) runs the STOCK and the
+    # PATCHED riptide builds through the same shim, so the two arms differ only
+    # in riptide itself.  The import is asserted, because a silent fallback to
+    # the installed copy would make the two arms identical without any warning.
+    site = None
+    if argv[:1] == ["--riptide-site"]:
+        site = argv[1]
+        argv = argv[2:]
+        sys.path.insert(0, site)
+    import riptide
+    import riptide.apps.rseek as R
+    if site is not None and not riptide.__file__.startswith(site):
+        raise SystemExit(f"riptide imported from {riptide.__file__}, not {site}")
     args = R.get_parser().parse_args(argv)
     # run_program looks `ffa_search` up in this module's globals at call time.
     R.ffa_search = partial(R.ffa_search, deredden=False)

@@ -74,15 +74,20 @@ import mc_model as MM
 # `coherent_meas` and `coherent_rawmeas` answer run 3's 'measured or analytic?'
 # against the always-on `coherent` (analytic, _red.fft).  There is deliberately no
 # analytic-on-raw arm: that is a usage error, not a configuration.
+# Referee test S1 (`mc_s1.py`, 2026-12): the deeper coherent arms and the
+# PATCHED riptide arms.  Absent from every main-MC record, and every section
+# filters to the methods present, so main-MC reports are unchanged.
+S1_METHODS = ("coherent_h240", "coherent_h480", "rseek_Cfix", "rseek_Bfix")
 METHODS = ("prepfold_chi2", "prepfold_snr1", "accelsearch", "accelsearch_red",
            "rseek_A", "rseek_B", "rseek_W", "rseek_C", "rseek_WC", "coherent", "coherent_tier",
-           "coherent_deep", "coherent_meas", "coherent_rawmeas", "coh+tier")
+           "coherent_deep", "coherent_meas", "coherent_rawmeas", "coh+tier",
+           *S1_METHODS)
 SEARCHES = ("accelsearch", "accelsearch_red", "rseek_A", "rseek_B", "rseek_W", "rseek_C", "rseek_WC",
             "coherent", "coherent_tier", "coherent_deep",
-            "coherent_meas", "coherent_rawmeas", "coh+tier")
+            "coherent_meas", "coherent_rawmeas", "coh+tier", *S1_METHODS)
 RECORDED = ("accelsearch", "accelsearch_red", "rseek_A", "rseek_B", "rseek_W", "rseek_C", "rseek_WC",
             "coherent", "coherent_tier", "coherent_deep",
-            "coherent_meas", "coherent_rawmeas")
+            "coherent_meas", "coherent_rawmeas", *S1_METHODS)
 # The union arm: a candidate list is the two arms' lists concatenated, which is
 # what a tiered search would actually report.
 UNION = {"coh+tier": ("coherent", "coherent_tier")}
@@ -90,7 +95,7 @@ UNION = {"coh+tier": ("coherent", "coherent_tier")}
 # compared and not only their detection fractions.
 SNR1_LIKE = ("prepfold_snr1", "rseek_A", "rseek_B", "rseek_W", "rseek_C", "rseek_WC", "coherent",
              "coherent_tier", "coherent_deep", "coherent_meas",
-             "coherent_rawmeas", "coh+tier")
+             "coherent_rawmeas", "coh+tier", *S1_METHODS)
 
 BINS = {
     "snr":  [5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5],
