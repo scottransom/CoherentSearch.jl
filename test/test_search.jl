@@ -344,6 +344,39 @@ end
     @test isempty(remove_harmonics(Candidate[]))
 end
 
+@testset "harmonic relation at low turn counts: the sqrt(r) cap and 0.25-bin tolerance" begin
+    rel(a, b; kw...) = CoherentSearch._harmonically_related(a, b; numharm=16, kw...)
+    @test CoherentSearch.harm_numharm(3.9, 16) == 1      # identity only
+    @test CoherentSearch.harm_numharm(20.0, 16) == 4
+    @test CoherentSearch.harm_numharm(100.0, 16) == 10
+    @test CoherentSearch.harm_numharm(1e6, 16) == 16
+    @test CoherentSearch.harm_numharm(1e6, 8) == 8
+    # The case that exposed it (referee test S1, 2026-12): two unrelated pulsars
+    # at 49.2 and 134.3 turns, "related" as 4/11 with a common fundamental of 4.5
+    # turns under the old rule (tol = 1, numharm 16, no cap).
+    @test !rel(49.2, 134.3; tol=0.25)
+    @test !rel(49.2, 134.3; tol=1.0)                     # the cap alone fixes this one
+    # A genuine family stays a family at low r: f/2, f, 3f/2, 2f, 3f at f = 20
+    # turns, each a few hundredths of a bin off, as measured on injections.
+    mk(r, s) = Candidate(r / 1000.0, s, r, 16)
+    fam = [mk(10.02, 7.0), mk(20.0, 15.0), mk(29.97, 6.5), mk(40.04, 9.0), mk(59.95, 8.0)]
+    kept = remove_harmonics(fam)
+    @test length(kept) == 1 && kept[1].r == 20.0
+    # High-order members beyond sqrt(r) are no longer collapsed (here 7f at f = 20),
+    # which costs an extra candidate, not a detection.
+    @test !rel(20.0, 140.02; tol=0.25)
+    # Away from low r nothing changes for a clean family (r0 = 10000, up to 16).
+    @test rel(10000.0, 160000.1; tol=0.25)
+    # Statistical check of the false-merge rate the docstring quotes: random
+    # partners within 16x of lo, at 20 and 200 turns.
+    rng = MersenneTwister(11)
+    for (r, cap) in ((20.0, 0.05), (200.0, 0.05))
+        n = 4000
+        p = count(_ -> rel(r, r * 16.0^(2rand(rng) - 1); tol=0.25), 1:n) / n
+        @test p < cap
+    end
+end
+
 if isfile(EXAMPLE_FFT)
     ft = FFTFile(EXAMPLE_FFT)
 

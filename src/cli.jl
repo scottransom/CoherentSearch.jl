@@ -142,7 +142,7 @@ function parse_cmdline(argv)
             arg_type = Float64
             default = 1.0
         "--numharm"
-            help = "Max harmonic number when removing harmonically-related candidates"
+            help = "Max harmonic number when removing harmonically-related candidates.  At low frequency it is capped at sqrt(r), where r is the lower candidate's Fourier bin (the number of turns), which keeps unrelated candidates from being merged by chance"
             arg_type = Int
             default = 16
         "--noremove"
@@ -421,7 +421,7 @@ function search_one(ft::FFTFile, params::SearchParams, a, cache::SearchCache,
         if abspath(refnm) != abspath(outfile) && isfile(refnm)
             n0 = length(cands)
             cands = remove_harmonics_of(cands, read_cohout(refnm, ft.T);
-                                        numharm = a["numharm"], tol = 1.0)
+                                        numharm = a["numharm"])
             @info "Removed harmonics of stronger candidates in the default search" removed=(n0 - length(cands)) remaining=length(cands) file=refnm
         else
             @info "No default search ($refnm) to remove harmonics of; run one before --deep"

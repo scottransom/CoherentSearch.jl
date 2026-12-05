@@ -489,7 +489,12 @@ Three filters run on the candidate list, all on by default:
   produces at genuinely different `r`. Candidates whose frequencies form a
   ratio `n/m` of small integers (up to `--numharm`) are collapsed to the
   strongest member. Decimation makes this family especially prominent, so the
-  two work together.
+  two work together. Two candidates count as related only when one sits within 0.25 Fourier
+  bins of an exact `n/m` multiple of the other, and at low frequency `n` and
+  `m` are capped at `√r`, where `r` is the lower candidate's Fourier bin (i.e.
+  its number of turns in the observation). Without the cap, a slow pulsar seen
+  for a few hundred turns or fewer could be merged into an unrelated, stronger
+  candidate by chance.
 - **Periodic combs** (`remove_periodic`, `--noperiodic`): a strong sinusoid — a
   bright pulsar's fundamental or one of its harmonics, or RFI — lands on one
   high harmonic of many slow trials, each of which folds into a profile of

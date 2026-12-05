@@ -2436,7 +2436,7 @@ function search(ft::FFTFile, params::SearchParams=SearchParams();
                 lofreq::Real=0.1, hifreq::Real=100.0, lobin::Integer=100,
                 blocksize::Integer=0, threshold::Real=params.threshold,
                 remove::Bool=true, dr_tol::Real=1.0,
-                harm_remove::Bool=true, numharm::Integer=16, harm_tol::Real=1.0,
+                harm_remove::Bool=true, numharm::Integer=16, harm_tol::Real=0.25,
                 periodic_remove::Bool=true,
                 progress::Symbol=:none,
                 metricstats::Union{Nothing,MetricStats}=nothing,
@@ -2648,39 +2648,68 @@ function remove_duplicates(cands::AbstractVector{Candidate}; dr_tol::Real=1.0)
 end
 
 """
+    harm_numharm(r, numharm) -> Int
+
+The largest `n`, `m` that [`_harmonically_related`](@ref) tests for a pair whose
+lower Fourier frequency is `r` bins (i.e. `r` turns over the observation):
+`min(numharm, ⌊√r⌋)`, and never below 1 (so identical frequencies always match).
+See [`_harmonically_related`](@ref) for why.
+"""
+harm_numharm(r::Real, numharm::Integer) =
+    clamp(isqrt(floor(Int, max(r, 0))), 1, max(Int(numharm), 1))
+
+"""
     _harmonically_related(r1, r2; numharm, tol) -> Bool
 
 Whether the Fourier frequencies `r1`, `r2` (bins) are harmonics of a common
-fundamental: `hi/lo ≈ n/m` for integers `1 ≤ m, n ≤ numharm`.  With the best
+fundamental: `hi/lo ≈ n/m` for integers `1 ≤ m, n ≤ N`, with
+`N = `[`harm_numharm`](@ref)`(lo, numharm) = min(numharm, ⌊√lo⌋)`.  With the best
 common fundamental `f₀ = lo/m = hi/n`, `|m·hi - n·lo|` is `m ·` the residual of
 `hi` from `n·f₀`, so the test `|m·hi - n·lo| ≤ tol·m` holds `hi` to `tol` bins on
 the shared comb — a bin-scale tolerance that (unlike a fixed `|m·hi - n·lo|`
 bound) does not tighten spuriously at high harmonic number.
+
+**Why `N` shrinks at low `r` (2026-12).**  Two UNRELATED frequencies pass this
+test by chance with probability ≈ `0.19·N²·tol/lo` (partner within 16x; measured
+by simulation).  At the old `tol = 1`, `N = 16` that is 4% at 1000 turns, 20% at
+200, 36% at 100 and 76% at 20, so at low turn counts a real pulsar was routinely
+removed as a "harmonic" of a stronger, unrelated candidate (in the referee's
+slow-pulsar test, two S/N-11 injections went as 5/6 and 4/11 relatives of a
+third).  Capping `N` at `√lo` and using `tol = 0.25` holds that probability near
+3% at every turn count (3.4% at 10 turns, 2.8% at 100, 0.8% at 1000).
+
+Genuine family members are far tighter than 0.25 bins: on injected pulsars at
+0.3–8% duty and 20–500 turns, every member above S/N ≈ 7 lies within 0.13 bins of
+its exact `n/m` multiple, most within 0.05.  The cost of the cap is that a
+high-order member at low `r` (say `5f` at 20 turns) is no longer collapsed and
+appears as its own candidate; nothing is lost.
 """
 @inline function _harmonically_related(r1::Real, r2::Real; numharm::Integer, tol::Real)
     lo, hi = minmax(r1, r2)
     lo > 0 || return false
-    @inbounds for m in 1:numharm
+    N = harm_numharm(lo, numharm)
+    @inbounds for m in 1:N
         n = round(Int, m * hi / lo)             # nearest harmonic ratio hi/lo ≈ n/m
-        (1 <= n <= numharm) || continue
+        (1 <= n <= N) || continue
         abs(m * hi - n * lo) <= tol * m && return true
     end
     return false
 end
 
 """
-    remove_harmonics(cands; numharm=16, tol=1.0) -> Vector{Candidate}
+    remove_harmonics(cands; numharm=16, tol=0.25) -> Vector{Candidate}
 
 Collapse harmonically-related candidates — the `f/2`, `3f/2`, `2f`, … family a
 single real signal lights up (made more prominent by harmonic decimation, whose
 subharmonic folds report genuinely different Fourier frequencies `r`) — keeping
 the strongest member of each family.  Candidates are visited strongest-metric
 first; each is kept unless its `r` is [`_harmonically_related`](@ref) (up to
-`numharm`, within `tol` bins) to an already-kept stronger one.  Distinct from
+`numharm`, capped at `√r` of the lower frequency, within `tol` bins) to an
+already-kept stronger one.  Distinct from
 [`remove_duplicates`](@ref), which collapses only *near-identical* `r`; run this
 after it.  Returns the kept candidates sorted by frequency.
 """
-function remove_harmonics(cands::AbstractVector{Candidate}; numharm::Integer=16, tol::Real=1.0)
+function remove_harmonics(cands::AbstractVector{Candidate}; numharm::Integer=16, tol::Real=0.25)
     isempty(cands) && return Candidate[]
     order = sortperm(cands; by=c -> c.metric, rev=true)   # strongest first
     kept = Candidate[]
@@ -2695,7 +2724,7 @@ function remove_harmonics(cands::AbstractVector{Candidate}; numharm::Integer=16,
 end
 
 """
-    remove_harmonics_of(cands, ref; numharm=16, tol=1.0) -> Vector{Candidate}
+    remove_harmonics_of(cands, ref; numharm=16, tol=0.25) -> Vector{Candidate}
 
 Drop the candidates of `cands` that are [`_harmonically_related`](@ref) (an
 identical frequency included) to a *stronger* candidate of `ref`.  `ref` is
@@ -2706,7 +2735,7 @@ pass's own [`remove_harmonics`](@ref) cannot see.  Keeps the input order.
 PRESTO's `cs_remove_harmonics_of()`.
 """
 function remove_harmonics_of(cands::AbstractVector{Candidate}, ref::AbstractVector{Candidate};
-                             numharm::Integer=16, tol::Real=1.0)
+                             numharm::Integer=16, tol::Real=0.25)
     return filter(c -> !any(k -> k.metric > c.metric &&
                                  _harmonically_related(c.r, k.r; numharm=numharm, tol=tol),
                             ref),

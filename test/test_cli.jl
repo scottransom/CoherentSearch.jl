@@ -324,7 +324,7 @@ end
     c(r, s) = Candidate(r / 100, s, r, 8)
     ref = [c(1000.0, 20.0), c(3333.3, 5.0)]
     deep = [c(500.0, 8.0),       # f/2 of a stronger ref: dropped
-            c(1000.4, 9.0),      # identical (within tol) to a stronger ref: dropped
+            c(1000.2, 9.0),      # identical (within the 0.25-bin tol) to a stronger ref: dropped
             c(1666.65, 9.0),     # f/2 of a WEAKER ref: kept
             c(777.7, 9.0),       # unrelated: kept
             c(250.0, 30.0)]      # related, but stronger than the ref: kept
