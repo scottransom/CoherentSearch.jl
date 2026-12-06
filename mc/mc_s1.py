@@ -102,6 +102,12 @@ COH_S1 = {
 }
 RSEEK_S1 = {"C": dict(bmin=120, bmax=140), "B": dict(bmin=960, bmax=1040)}
 GROUPS = ("prepfold", "coherent", "rseek", "rseekfix")
+# Referee test S3 (`--fa-turns`): false-alarm tails split by the candidate's turn
+# count f*T, so an injection-free run measures false-alarm DENSITY against r.
+# The low-r question is `rednoise`'s normalisation, whose blocks are smallest at
+# the lowest bins, and with it the analytic sigma; `check_normalisation` samples
+# bins 10000-19999 and says nothing about r < 1000.
+TURN_EDGES = (10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1050.0)
 
 
 # `MS.score` looks `harmonic_label` up in its module at call time, so this one
@@ -179,7 +185,8 @@ def realisation(idx, args, pop, tools, seedseq):
                            arms=sorted(args.armset), hits_per_inj=args.hits_per_inj,
                            reporting_floor=args.threshold, nph=NPH,
                            riptide_stock=args.riptide_stock,
-                           riptide_fix=args.riptide_fix,
+                           riptide_fix=args.riptide_fix, fa_turns=args.fa_turns,
+                           turn_edges=list(TURN_EDGES),
                            rednoise=(list(args.rednoise_knee) if args.rednoise_knee
                                      else 0.0)))
 
@@ -233,12 +240,25 @@ def realisation(idx, args, pop, tools, seedseq):
     return rec
 
 
+def fa_by_turns(fa, T, cap):
+    """Per `TURN_EDGES` band: count and the top `cap` statistics of the false
+    alarms whose turn count f*T falls in it (`fa_summary`'s form)."""
+    out = {}
+    for lo, hi in zip(TURN_EDGES[:-1], TURN_EDGES[1:]):
+        v = sorted((c.stat for c in fa if lo <= c.freq * T < hi), reverse=True)
+        out[f"{lo:g}-{hi:g}"] = dict(n=len(v), top=[round(x, 3) for x in v[:cap]],
+                                     truncated=len(v) > cap)
+    return out
+
+
 def _record(rec, name, cands, inj, T, args, t, ok, extra=None):
     cands = in_band(cands)
     hits, fa = MS.score(cands, inj, T, args.tol_bins, keep=args.hits_per_inj)
     rec["timing"][name] = t
     rec["results"][name] = dict(hits=hits, false=MS.fa_summary(fa, args.fa_top),
                                 ncand=len(cands), ok=ok, **(extra or {}))
+    if args.fa_turns:
+        rec["results"][name]["false_turns"] = fa_by_turns(fa, T, args.fa_turns)
 
 
 def search_all(rec, draws, null_draws, stem, args, tools, T):
@@ -335,6 +355,9 @@ def main(argv=None):
     ap.add_argument("--fa-top", type=int, default=4000)
     ap.add_argument("--hits-per-inj", type=int, default=8)
     ap.add_argument("--prepfold-bins", type=int, default=1024)
+    ap.add_argument("--fa-turns", type=int, default=0, metavar="CAP",
+                    help="also store false-alarm tails per turn band (S3), "
+                         "the top CAP per band (0 = off)")
     ap.add_argument("--rednoise-knee", type=float, nargs=2, default=None,
                     metavar=("LO", "HI"))
     ap.add_argument("--arms", default=",".join(GROUPS),
@@ -405,7 +428,7 @@ def main(argv=None):
     args.workdir = workdir
 
     pop = MP.Population(tpa=MP.load_tpa(args.tpa) if args.tpa else None)
-    tag = "s1red" if args.rednoise_knee else "s1"
+    tag = ("s3" if args.fa_turns else "s1") + ("red" if args.rednoise_knee else "")
     outfile = os.path.join(args.outdir,
                            f"{tag}_{os.uname().nodename}_{args.worker:03d}.jsonl")
     done = set()
