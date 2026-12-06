@@ -103,6 +103,20 @@ BINS = {
     "f0":   [0.1, 1.0, 5.0, 20.0, 100.0, 200.0, 400.0, 1000.0],
 }
 
+# Referee test S1 (`mc_s1.py`) lives at 10-1049 turns and 0.1-5% duty, where the
+# main MC's duty edges put every injection in five bins and its f0 edges in one.
+# Results there are read against TURNS (= f0 T, the fundamental's Fourier bin) and
+# duty, which carry over to any T.  `main` swaps these in when the records say
+# `config.s1`, so a main-MC report is unchanged.
+S1_BINS = {
+    "ducy":  [0.001, 0.002, 0.005, 0.01, 0.02, 0.05],
+    "turns": [10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1050.0],
+}
+# S1's red knees are log-uniform in 0.01-5 Hz against a 0.005-0.5 Hz search band;
+# the main MC's 0.1-50 Hz edges would drop every knee below 0.1 Hz (37% of them).
+S1_KNEE_EDGES = (0.01, 0.03, 0.1, 0.3, 1.0, 5.0)
+S1_BINS["fknee"] = list(S1_KNEE_EDGES)
+
 
 # ---------------------------------------------------------------------------
 # Loading
@@ -274,7 +288,7 @@ def rows(recs, dt=None, hit_tol=None):
             row = dict(index=r["index"], inj=i, run=r.get("run"), tol_bins=tol,
                        fknee=red.get("fknee"), sigma_got=red.get("sigma_got"),
                        snr=inj["snr"], ducy=inj["ducy"],
-                       f0=inj["f0"], msp=inj["msp"], w10_w50=inj["w10_w50"],
+                       f0=inj["f0"], turns=inj.get("turns", inj["f0"] * (T or 0.0)), msp=inj["msp"], w10_w50=inj["w10_w50"],
                        weight=float(inj.get("weight", 1.0)), dt=_dt,
                        ducy_got=(inj.get("profile") or {}).get("ducy_got", inj["ducy"]),
                        model_eff=inj.get("model_eff"))
@@ -2271,7 +2285,74 @@ def add_model(rws, nharms, maxdecim, quiet=False):
 # ---------------------------------------------------------------------------
 SECTIONS = ("header", "cost", "falarm", "roc", "table", "pairs", "decompose",
             "scatter", "recovery", "model", "prepfold", "drizzle", "duty", "2d",
-            "s50", "harm", "hits", "knee", "band", "paired")
+            "s50", "harm", "hits", "knee", "band", "paired", "grid")
+
+
+def sec_grid(rws, thr, args, xk="ducy", yk="turns"):
+    """Every method's detection fraction over (turns x duty), on the common subset.
+
+    S1's question is where at low turn counts and narrow duty each code stops
+    detecting, and those two covariates are independent by construction there
+    (both log-uniform), so a 2-D grid per method is the readable form.  The
+    margins are the 1-D tables.  A cell is a fraction of the injections IN it, at
+    that method's matched cut; the cell count is the same for every method.
+    """
+    ms = present(rws, METHODS)
+    sub = common(rws, ms) if args.common else rws
+    if not sub:
+        _no_common(rws, ms)
+        return
+    for k in (xk, yk):
+        if k not in BINS:
+            # `turns` and `fknee` exist only for S1 records; a main-MC `all`
+            # report must not die on the default axes.
+            print(f"\n--- grid: no `{k}` bins for these records "
+                  f"(choose from {sorted(BINS)}) ---")
+            return
+    xe, ye = BINS[xk], BINS[yk]
+    xl = [f"{lo:g}-{hi:g}" for lo, hi in zip(xe[:-1], xe[1:])]
+    yl = [f"{lo:g}-{hi:g}" for lo, hi in zip(ye[:-1], ye[1:])]
+
+    def _bin(edges, v):
+        return -1 if v is None else int(np.searchsorted(edges, v, side="right")) - 1
+    # Rows outside either axis (a white row on a knee axis, say) leave the grid
+    # AND its margins, so `all` is the sum of the cells it sits beside.
+    keep = [(r, _bin(ye, r.get(yk)), _bin(xe, r.get(xk))) for r in sub]
+    keep = [(r, a, b) for r, a, b in keep if 0 <= a < len(yl) and 0 <= b < len(xl)]
+    if not keep:
+        print(f"\n--- grid ({yk} x {xk}): no injection falls inside both axes ---")
+        return
+    sub = [k[0] for k in keep]
+    yi = np.array([k[1] for k in keep])
+    xi = np.array([k[2] for k in keep])
+    print(f"\n--- detection % over ({yk} x {xk}), {len(sub)} injections, matched at "
+          f"{args.fap:g} false alarms/realisation ---")
+    cnt = np.zeros((len(yl), len(xl)), dtype=int)
+    for a, b in zip(yi, xi):
+        cnt[a, b] += 1
+    head = f"{yk + ' \\ ' + xk:>12} " + " ".join(f"{l:>11}" for l in xl) + f" {'all':>11}"
+    print("\n  injections per cell")
+    print(head)
+    for j, l in enumerate(yl):
+        print(f"{l:>12} " + " ".join(f"{c:>11d}" for c in cnt[j]) + f" {cnt[j].sum():>11d}")
+    print(f"{'all':>12} " + " ".join(f"{c:>11d}" for c in cnt.sum(axis=0))
+          + f" {cnt.sum():>11d}")
+    for m in ms:
+        t = thr.get(m, thr["_default"])
+        print(f"\n  {m}  (cut {t:.2f})" if not isinstance(t, Cut)
+              else f"\n  {m}  (cut {t} over knee bins)")
+        print(head)
+        for j, l in enumerate(list(yl) + ["all"]):
+            cells = []
+            for i in range(len(xl) + 1):
+                sel = [r for r, a, b in zip(sub, yi, xi)
+                       if (j == len(yl) or a == j) and (i == len(xl) or b == i)]
+                p, _ = _det(sel, m, t)
+                cells.append(f"{'.':>11}" if len(sel) < 15 or not np.isfinite(p)
+                             else f"{100 * p:11.1f}")
+            print(f"{l:>12} " + " ".join(cells))
+    print("  ('.' = fewer than 15 injections in the cell.  Bootstrap errors are in the\n"
+          "   `table` section's margins: ~0.5-1 point per row/column at these counts.)")
 
 
 def main(argv=None):
@@ -2299,6 +2380,9 @@ def main(argv=None):
                          "(default %(default)s; `inf` scores as recorded)")
     ap.add_argument("--by", default="snr,ducy,f0",
                     help="comma-separated binning axes for the detection tables")
+    ap.add_argument("--grid", default="turns,ducy",
+                    help="the `grid` section's axes, ROWS,COLUMNS, from the --by "
+                         "bins (S1 adds `turns`, and `fknee` for its red run)")
     ap.add_argument("--ref", default="coherent",
                     help="the method the paired and decomposition sections compare against")
     ap.add_argument("--weight", choices=("tpa", "flat"), default="tpa",
@@ -2329,6 +2413,10 @@ def main(argv=None):
     recs = load(args.paths, with_profiles=("drizzle" in want))
     if not recs:
         raise SystemExit("no realisations found")
+    if any((r.get("config") or {}).get("s1") for r in recs):
+        global KNEE_EDGES
+        BINS.update(S1_BINS)
+        KNEE_EDGES = S1_KNEE_EDGES
     rws = rows(recs, hit_tol=args.hit_tol)
     apply_weights(rws, args.weight)
     if args.model:
@@ -2413,6 +2501,9 @@ def main(argv=None):
         sec_band(recs, args, rng)
     if "paired" in want:
         sec_paired(rws, thr, args, rng)
+    if "grid" in want:
+        gy, gx = [k.strip() for k in args.grid.split(",")]
+        sec_grid(rws, thr, args, xk=gx, yk=gy)
     return 0
 
 
