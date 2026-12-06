@@ -278,7 +278,7 @@ function main(outdir)
                    1.25, 7.25, 50.25, N / 4 + 0.25)
             0 < r0 < N / 2 || continue
             pw, er = sinusoid_at(N, r0, m, M, 16)
-            say(@sprintf("sine  N=%-8d m=%-3d r0=%10.2f  P[ship,sincR,dirR]= %.5f %.5f %.5f  err= %.3e %.3e %.3e",
+            say(@sprintf("sine  N=%-8d m=%-3d r0=%10.2f  P[ship,sincR,dirR]= %.9f %.9f %.9f  err= %.3e %.3e %.3e",
                          N, m, r0, pw[:ship], pw[:sincR], pw[:dirR], er[:ship], er[:sincR], er[:dirR]))
         end
     end
