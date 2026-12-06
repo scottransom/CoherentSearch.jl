@@ -19,9 +19,12 @@ Figures (PNG, plus PDF for the line plots):
   s1_red_diff          each coherent arm minus rseek_B, turns x knee
   s1_red_grid_duty     turns x duty heatmaps under red noise (pooled over knee)
   s1_riptide_fix       patched minus stock riptide, turns x duty, both runs
+  s1_det_vs_compute    detection % against SEARCH-ONLY seconds per realisation
+                       (needs --timing, the JSON from `s1_fixed_cost.py`)
 """
 
 import argparse
+import json
 import os
 import sys
 
@@ -202,6 +205,8 @@ def main(argv=None):
     ap.add_argument("-o", "--outdir", default=".")
     ap.add_argument("--fap", type=float, default=1e-2)
     ap.add_argument("--boot", type=int, default=200)
+    ap.add_argument("--timing", default=None,
+                    help="s1_fixed_cost.py JSON: adds the detection-vs-compute figure")
     args = ap.parse_args(argv)
     os.makedirs(args.outdir, exist_ok=True)
     out = lambda n: os.path.join(args.outdir, n)
@@ -268,6 +273,38 @@ def main(argv=None):
                  x=0.01, ha="left", color=INK)
     fig.savefig(out("s1_riptide_fix.png"))
     plt.close(fig)
+    if args.timing:
+        tj = json.load(open(args.timing))
+        fig, axs = plt.subplots(1, 2, figsize=(12, 4.8), sharey=True,
+                                constrained_layout=True)
+        for ax, (r, t, lab) in zip(axs, ((wr, wt, "white noise"), (rr, rt, "red noise"))):
+            for m, name, col, ls, mk in ARMS:
+                if m not in tj["arms"]:
+                    continue
+                c = tj["arms"][m]["compute"]
+                p, se, _ = A.boot_det(r, m, t.get(m), args.boot, rng)
+                ax.errorbar([c], [100 * p], yerr=[100 * se], color=col, marker=mk,
+                            ms=9, mec="white", mew=1.2, ls="none", label=name)
+                ax.annotate(name.split(" (")[0], (c, 100 * p), xytext=(7, -3),
+                            textcoords="offset points", fontsize=8, color=INK2)
+            for fam, col, ls in (("coherent", INK2, "-"), ("rseek_", INK2, "--")):
+                pts = sorted((tj["arms"][m]["compute"],
+                              100 * A._det(r, m, t.get(m))[0])
+                             for m, *_ in ARMS if m.startswith(fam) and m in tj["arms"])
+                ax.plot(*zip(*pts), color=col, ls=ls, lw=0.8, zorder=1)
+            ax.set_xscale("log")
+            ax.set_xlim(0.07, 60)
+            ax.set_xlabel(f"search-only seconds per realisation ({tj['host']}, -t 1, idle)")
+            ax.grid(color=GRID, lw=0.8)
+            ax.set_title(lab, loc="left", color=INK)
+        axs[0].set_ylabel("detection %")
+        axs[1].legend(loc="center left", bbox_to_anchor=(1.02, 0.5))
+        fig.suptitle("S1: detection against compute.  Start-up (0.75-1.3 s per process) "
+                     "removed by a near-empty-band run of the same command",
+                     x=0.01, ha="left", color=INK)
+        for ext in ("png", "pdf"):
+            fig.savefig(out(f"s1_det_vs_compute.{ext}"))
+        plt.close(fig)
     print("wrote", ", ".join(sorted(f for f in os.listdir(args.outdir)
                                     if f.startswith("s1_"))))
     return 0
