@@ -33,9 +33,10 @@ function parse_cmdline(argv)
         Near-identical candidates are collapsed by default (--noremove disables it),
         as are harmonically-related ones -- the f/2, 2f, 3f/2, ... family of a real
         signal (--noharmremove disables it, --numharm sets the max harmonic).
-        Then a candidate whose refolded profile is a comb dominated by one high
-        harmonic (a strong signal landing on a high harmonic of a slow trial) is
-        dropped (--noperiodic keeps it).
+        Then a candidate whose refolded profile is a comb of many identical peaks
+        (a strong signal landing on a high harmonic of a slow trial) is dropped
+        (--noperiodic keeps it): one high harmonic must dominate, and refolding
+        without its multiples must lose over 30% of the S/N.
         HARMONIC DECIMATION (--maxdecim, default 6) also folds each fundamental at
         2..k times its frequency almost for free, re-using the interpolated
         harmonics and summing nharms/k of them; the reported harmonic count
@@ -152,7 +153,7 @@ function parse_cmdline(argv)
             help = "Do not collapse harmonically-related candidates (f/2, 2f, 3f/2, ...), nor (with --deep) drop those related to stronger candidates of the default search"
             action = :store_true
         "--noperiodic"
-            help = "Keep candidates whose profile is dominated by one high harmonic (harmonic 7 or above, with over 8x the power of each of harmonics 1-4).  Such a comb of identical peaks is almost always a strong signal landing on a high harmonic of a slow trial"
+            help = "Keep candidates whose profile is a comb of many identical peaks: the strongest harmonic t is 7 or above with over 8x the power of each of harmonics 1-4, and for some divisor d >= 5 of t, refolding without the multiples of d leaves under 0.7 of the S/N.  Such a comb is almost always a strong signal landing on a high harmonic of a slow trial"
             action = :store_true
         "--progressbar"
             help = "Show a progress bar instead of the default text percentage meter"

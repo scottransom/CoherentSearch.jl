@@ -320,6 +320,31 @@ end
     end
 end
 
+@testset "remove_periodic keeps a pulse whose top harmonic is a fluke" begin
+    # A narrow pulse at r0 (harmonics 1..16 all equal and in phase) whose
+    # harmonic 10 a noise spike has quadrupled: the power test flags it (P10 = 16x
+    # every low harmonic), but without the multiples of 5 or 10 the fold still
+    # holds ~0.76 of its S/N, so it is not a comb.  Without that refold test it
+    # was dropped -- the case of MC realisation 4662.
+    mktempdir() do dir
+        p, T = write_noise_fft(dir, "pulse"; seed = 3)
+        r0, a = 400, 6.0f0
+        amps = reinterpret(ComplexF32, read(p))
+        for h in 1:16
+            amps[h * r0 + 1] += ComplexF32(h == 10 ? 4a : a, 0)
+        end
+        write(p, amps)
+        ft = FFTFile(p)
+        pulse = Candidate(r0 / T, 10.0, Float64(r0), 16)
+        @test remove_periodic(ft, [pulse]) == [pulse]
+        # ...and it is the refold that keeps it: demand the S/N survive whole.
+        @test isempty(remove_periodic(ft, [pulse]; keepfrac = 1.0))
+        # A genuine 10-peak comb at the same r0 (power only at h = 10) still goes.
+        p2, _ = write_noise_fft(dir, "comb10"; sinbin = 10r0, sinamp = 60.0, seed = 3)
+        @test isempty(remove_periodic(FFTFile(p2), [pulse]))
+    end
+end
+
 @testset "remove_harmonics_of: only STRONGER related reference candidates" begin
     c(r, s) = Candidate(r / 100, s, r, 8)
     ref = [c(1000.0, 20.0), c(3333.3, 5.0)]
