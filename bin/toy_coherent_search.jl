@@ -44,11 +44,12 @@
 #   14                  best <- max(best, snr)
 #   15          if best > threshold then
 #   16              record candidate at frequency k*r/T with H_k harmonics
-#   17  collapse near-duplicate candidates, then harmonically-related ones
+#   17  collapse near-duplicate candidates, then harmonically-related ones,
+#       then remove periodic (comb-like) ones
 #   18  report the strongest `ncands`
 #
 # Lines 1-16 are this file.  Line 17-18 reuse the production code unchanged
-# (`remove_duplicates`, `remove_harmonics`, `measure_ducy`, the candidate
+# (`remove_duplicates`, `remove_harmonics`, `remove_periodic`, `measure_ducy`, the candidate
 # table), because they are candidate bookkeeping rather than search, and having
 # two versions of them would only invite them to drift apart.
 #
@@ -469,10 +470,13 @@ function main(argv)
     @printf(stderr, "# searched in %.2f s; %d trials above threshold\n", elapsed, length(cands))
 
     # Line 17: collapse the run of adjacent trials one signal lights up, then the
-    # f/2, 2f, 3f/2, ... family it lights up across decimations.  Both are the
-    # production functions, used unmodified.
+    # f/2, 2f, 3f/2, ... family it lights up across decimations, then any
+    # profile made of many equal peaks (a comb, from periodic interference or a
+    # bright pulsar's high harmonics).  All three are the production functions,
+    # used unmodified, in the production order.
     cands = remove_duplicates(cands; dr_tol = o["drtol"])
     cands = remove_harmonics(cands; numharm = 16)
+    cands = remove_periodic(ft, cands)
 
     # Line 18: strongest first, truncated, with each survivor's best-fitting
     # boxcar duty cycle filled in by refolding it (the search loop above throws
