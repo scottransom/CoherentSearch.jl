@@ -17,6 +17,12 @@ arm single-threaded, ONE AT A TIME, then deletes the data.  Arms:
   rseek_C   stock rseek, configuration C of the MC (20-120 bins below 120*dt,
             120-140 above; 1/750 s to 10 s)
   rseek_B   stock rseek, configuration B of the MC (four tiles to 1040 bins)
+  rseek_A   stock rseek, configuration A of the MC (20-120 bins, 1.33 ms - 10 s;
+            the shape of compare_riptide.py's `bench` preset)
+  rseek_Cnr configuration C with riptide's running median OFF
+            (mc/rseek_nodered.py), as the A4 real-data run used it
+  rseek_long  one narrow long-period piece, 1-10 s at 120-140 bins: the FFA's
+            cost per trial there carries log2(T/P), so it isolates that term
 
 **What is measured.**  For every process: the kernel's exact peak resident set
 (`ru_maxrss` from `wait4`, as `/usr/bin/time` reports), and, by sampling
@@ -122,8 +128,10 @@ def main():
            os.path.join(a.repo, "bin", "coherent_search.jl"),
            "--threshold", str(a.threshold), "--noprogress"]
 
-    def rseek_cmds(cfgs, inf):
-        return [[tool("rseek"), "--Pmin", repr(c["Pmin"]), "--Pmax", repr(c["Pmax"]),
+    def rseek_cmds(cfgs, inf, nodered=False):
+        exe = ([sys.executable, os.path.join(REPO, "mc", "rseek_nodered.py")] if nodered
+               else [tool("rseek")])
+        return [exe + ["--Pmin", repr(c["Pmin"]), "--Pmax", repr(c["Pmax"]),
                  "--bmin", str(c["bmin"]), "--bmax", str(c["bmax"]), "--smin", "6.0",
                  "-f", "presto", inf] for c in cfgs]
 
@@ -144,14 +152,19 @@ def main():
             "deep": [coh + ["--deep", base + "_red.fft"]],
             "rseek_C": rseek_cmds(MS.rseek_c_config(a.dt), base + ".inf"),
             "rseek_B": rseek_cmds(MS.RSEEK_B, base + ".inf"),
+            "rseek_A": rseek_cmds([MS.RSEEK_A], base + ".inf"),
+            "rseek_Cnr": rseek_cmds(MS.rseek_c_config(a.dt), base + ".inf", nodered=True),
+            "rseek_long": rseek_cmds([dict(Pmin=1.0, Pmax=10.0, bmin=120, bmax=140)],
+                                     base + ".inf"),
         }
         # prep is a prerequisite of the coherent arms even when not reported
         order = ["prep"] + [x for x in arms if x != "prep"]
         for arm in order:
-            res = dict(wall=0.0, rc=[], maxrss_kb=0, anon_kb=0, file_kb=0, nproc=0)
+            res = dict(wall=0.0, walls=[], rc=[], maxrss_kb=0, anon_kb=0, file_kb=0, nproc=0)
             for cmd in steps[arm]:
                 w, rc, rss, an, fi = run_measured(cmd, a.workdir, env, log)
                 res["wall"] += w
+                res["walls"].append(w)
                 res["rc"].append(rc)
                 res["maxrss_kb"] = max(res["maxrss_kb"], rss)
                 res["anon_kb"] = max(res["anon_kb"], an)
