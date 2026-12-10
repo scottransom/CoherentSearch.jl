@@ -195,13 +195,15 @@ Gaussian pulse: harmonic-stack error Σ_h |Xhat_h - X_h|^2 / Σ_h |X_h|^2 over
 h = 1..H with h*r0 < N/2 (by Parseval, the fractional error of the folded
 profile), averaged over phases.
 """
-function gpulse_at(N, r0, δ, m, H, nphase)
+function gpulse_at(N, r0, δ, m, H, nphase; loss = false)
     er = Dict(mm => 0.0 for mm in METHODS)
+    ls = Dict(mm => 0.0 for mm in METHODS)
     for φ in range(0, 1; length = nphase + 1)[1:end-1]
         x = gpulse(N, r0, δ, φ)
         x .-= sum(x) / N                         # the search holds DC at zero
         X = rfft(x); amps = presto_amps(X, N)
         num = Dict(mm => 0.0 for mm in METHODS); den = 0.0
+        cr = Dict(mm => 0.0 for mm in METHODS)
         for h in 1:H
             r = h * r0
             r < N / 2 - 1 || break
@@ -210,13 +212,15 @@ function gpulse_at(N, r0, δ, m, H, nphase)
             den += abs2(t)
             for mm in METHODS
                 num[mm] += abs2(v[mm] - t)
+                cr[mm] += real(conj(t) * v[mm])
             end
         end
         for mm in METHODS
             er[mm] += num[mm] / den / nphase
+            ls[mm] += (1 - cr[mm] / den) / nphase
         end
     end
-    return er
+    return loss ? (er, ls) : er
 end
 
 # Exact DTFT at an arbitrary rational-ish r: use the direct sum with the phase
@@ -289,6 +293,22 @@ function main(outdir)
             er = gpulse_at(N, r0, δ, m, 60, 8)
             say(@sprintf("gpuls N=%-8d m=%-3d duty=%.2f r0=%7.1f  err[ship,sincR,dirR]= %.3e %.3e %.3e",
                          N, m, δ, r0, er[:ship], er[:sincR], er[:dirR]))
+        end
+    end
+
+    # --- 4. the same pulses on a fine grid of turns: the loss in S/N^2 ------
+    # 1 - Re(sum conj(X) Xhat)/sum |X|^2.  For truncation Xhat = S_m X, so this
+    # is 1 - S_m, the loss in squared S/N (the noise is scaled by S_m too); for
+    # a dropped harmonic it is that harmonic's share of the power.  Unlike the
+    # complex error of section 3 it does not count the leakage of the pulse's
+    # own negative-frequency image, which adds error but, averaged over pulse
+    # phase, not loss.
+    for δ in (0.01, 0.05, 0.2)
+        for r0 in 2.0:0.1:31.9
+            r0 = r0 + 0.05                                # off the integer grid
+            er, ls = gpulse_at(4096, r0, δ, 16, 60, 16; loss = true)
+            say(@sprintf("gloss N=%-8d m=%-3d duty=%.2f r0=%7.2f  loss[ship,sincR,dirR]= %.4e %.4e %.4e",
+                         4096, 16, δ, r0, ls[:ship], ls[:sincR], ls[:dirR]))
         end
     end
     close(out)
