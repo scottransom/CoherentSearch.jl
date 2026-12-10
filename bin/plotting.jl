@@ -30,7 +30,8 @@ function _page_header(ft::FFTFile, params, threshold, page, npages)
     obj = something(ft.inf.object, "?")
     dm = ft.inf.DM === nothing ? "?" : @sprintf("%.2f", ft.inf.DM)
     cfg = params === nothing ? "" :
-          @sprintf("   nharms=%d   metric=boxcar", params.nharms)
+          @sprintf("   nharms=%d   metric=boxcar%s", params.nharms,
+                   params.dips ? " (dips)" : "")
     thr = threshold === nothing ? "" : @sprintf("   threshold=%.1f", threshold)
     return string(
         @sprintf("%s      Candidate pulse profiles", basename(ft.path)),
@@ -66,7 +67,8 @@ Reconstruct and plot the pulse profiles of `cands` (already sorted best-first)
 into a grid of `ncols x nrows` panels per US-Letter portrait page, writing one
 PNG per page named `<outstem>_NN.png` (zero-padded so pages sort).  Each profile
 is rotated so its peak sits at phase 0.5 and captioned with the full text-line
-information.  `params`/`threshold` (optional) fill in the page header and the
+information.  For a `--dips` search (`params.dips`) the profile is drawn as the
+data have it, the dip going down, rotated so its minimum sits at phase 0.5.  `params`/`threshold` (optional) fill in the page header and the
 per-panel decimation factor.  Returns the list of files written.
 """
 function plot_candidates(ft::FFTFile, cands::AbstractVector{Candidate}, params=nothing;
@@ -114,7 +116,11 @@ function plot_candidates(ft::FFTFile, cands::AbstractVector{Candidate}, params=n
             # approximates a true time-domain fold.  Fall back to the detection
             # count only when the base depth is unknown (a bare re-plot).
             nfold = base_nharms === nothing ? c.nharm : base_nharms
-            prof = rotate_to_peak(candidate_profile(ft, c.r, nfold; m=m))
+            # The un-negated fold, so a `--dips` candidate's dip goes down;
+            # rotate the negated profile so the dip (not a peak) is centred.
+            prof = candidate_profile(ft, c.r, nfold; m=m)
+            dips = params !== nothing && params.dips
+            prof = dips ? -rotate_to_peak(-prof) : rotate_to_peak(prof)
             phase = ((0:length(prof)-1) ./ length(prof))
 
             ax = Axis(fig[row, col];

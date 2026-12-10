@@ -142,6 +142,8 @@ Base.@kwdef struct SearchParams
     decimations::Vector{Int} = [1]  # harmonic-decimation factors k (see docs/decimation_design.md)
     precision::Symbol = :f32   # profile-stage element type — :f32 or :f64 (see `proftype`)
     sigma::Symbol = :analytic  # noise scale: :analytic (closed form) or :measured (MAD)
+    dips::Bool = false         # search for negative-going boxcars (transits, eclipses)
+                               # instead of pulses; see `build_direct_plans`
 end
 
 """
@@ -2585,7 +2587,7 @@ function search(ft::FFTFile, params::SearchParams=SearchParams();
     end
     if periodic_remove
         n2 = length(cands)
-        cands = remove_periodic(ft, cands)
+        cands = remove_periodic(ft, cands; dips = params.dips)
         @info "Removed periodic (comb) candidates" removed=(n2 - length(cands)) remaining=length(cands)
     end
     return cands

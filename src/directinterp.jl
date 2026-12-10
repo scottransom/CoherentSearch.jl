@@ -349,6 +349,13 @@ function build_direct_plans(::Type{WT}, params::SearchParams, r_lo::Real) where 
     iseven(m) || throw(ArgumentError("m must be even"))
     m2 = m ÷ 2
     CT = Complex{WT}
+    # `--dips`: folding is linear, so negating every interpolated amplitude
+    # negates every profile, and the unchanged positive-boxcar search then finds
+    # negative-going ones.  The sign rides on the per-residue prefactor `A`,
+    # which is tabulated here once per file, so it costs nothing per trial and
+    # the GPU path (which uploads `gA`) inherits it.  IEEE negation is exact, so
+    # a dips search equals a normal search of the negated `.fft` bit for bit.
+    dips = params.dips
     plans = DirectPlan{WT}[]
     for h in 1:params.nharms
         hr = h * float(r_lo)
@@ -384,12 +391,13 @@ function build_direct_plans(::Type{WT}, params::SearchParams, r_lo::Real) where 
             if dr == 0.0
                 # r is exactly a Fourier bin: the kernel collapses to a delta on
                 # that bin (A -> 0 while 1/(dr-j) -> Inf at j=0; the product is 1).
-                A[p] = one(CT)
+                A[p] = dips ? -one(CT) : one(CT)
                 @inbounds for i in 1:m
                     W[i, p] = (i == m2) ? one(WT) : zero(WT)
                 end
             else
-                A[p] = CT(conj(sinpi(dr) * cispi(dr) / pi))
+                a = CT(conj(sinpi(dr) * cispi(dr) / pi))
+                A[p] = dips ? -a : a
                 @inbounds for i in 1:m
                     W[i, p] = WT(1.0 / (dr - (i - m2)))
                 end
@@ -784,7 +792,8 @@ function _fill_row_direct_slow!(ws::Workspace, dp::DirectPlan, ft::FFTFile,
         dr = mod(r, 1.0)
         base = rint - m2
         if dr == 0.0
-            ftprofs[hrow, k] = ComplexF64(amps[base + m2])
+            x = ComplexF64(amps[base + m2])
+            ftprofs[hrow, k] = params.dips ? -x : x       # `--dips`: as `A` in the plans
             continue
         end
         sre = 0.0
@@ -795,7 +804,8 @@ function _fill_row_direct_slow!(ws::Workspace, dp::DirectPlan, ft::FFTFile,
             sre = muladd(w, Float64(real(a)), sre)
             sim = muladd(w, Float64(imag(a)), sim)
         end
-        ftprofs[hrow, k] = conj(sinpi(dr) * cispi(dr) / pi) * complex(sre, sim)
+        x = conj(sinpi(dr) * cispi(dr) / pi) * complex(sre, sim)
+        ftprofs[hrow, k] = params.dips ? -x : x
     end
     return true
 end

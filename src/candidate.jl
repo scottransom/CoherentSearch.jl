@@ -11,7 +11,7 @@
 using FFTW: irfft
 
 """
-    candidate_profile(ft, r, nharm; m=64) -> Vector{Float64}
+    candidate_profile(ft, r, nharm; m=64, dips=false) -> Vector{Float64}
 
 Reconstruct the coherent-fold pulse profile of a candidate whose fundamental
 Fourier frequency is `r` (bins), summing as many of the first `nharm` harmonics
@@ -32,10 +32,12 @@ every profile is folded at the full requested harmonic depth, much more closely
 matching a true time-domain fold of the time series at `r`.  When the requested
 depth exceeds Nyquist (fast candidates), only the available `H < nharm`
 harmonics are used.  The returned profile is **not** rotated (see
-[`rotate_to_peak`](@ref)).
+[`rotate_to_peak`](@ref)).  `dips=true` returns it negated, i.e. the fold the
+`--dips` search scored, in which a dip is a peak.
 """
-function candidate_profile(ft::FFTFile, r::Real, nharm::Integer; m::Integer=64)
-    amps = candidate_harmonics(ft, r, nharm; m=m)
+function candidate_profile(ft::FFTFile, r::Real, nharm::Integer; m::Integer=64,
+                           dips::Bool=false)
+    amps = candidate_harmonics(ft, r, nharm; m=m, dips=dips)
     H = length(amps)
     H >= 1 || return zeros(Float64, 2)                   # nothing usable (degenerate)
     stack = zeros(ComplexF64, H + 1)                     # index 1 is DC, left at 0
@@ -44,16 +46,18 @@ function candidate_profile(ft::FFTFile, r::Real, nharm::Integer; m::Integer=64)
 end
 
 """
-    candidate_harmonics(ft, r, nharm; m=64) -> Vector{ComplexF64}
+    candidate_harmonics(ft, r, nharm; m=64, dips=false) -> Vector{ComplexF64}
 
 The exactly interpolated complex amplitudes of harmonics `1, 2, …` of the
 Fourier frequency `r` (bins), each from an `m`-bin [`fourier_interp`](@ref),
 stopping (not zero-padding) at the first harmonic whose kernel would cross
 Nyquist or run past the available amplitudes, or at `nharm`.  Element `h` is
 harmonic `h`.  The stack [`candidate_profile`](@ref) inverse-transforms, and the
-one [`remove_periodic`](@ref) inspects.
+one [`remove_periodic`](@ref) inspects.  `dips=true` negates every amplitude,
+as the `--dips` search does (see [`build_direct_plans`](@ref)).
 """
-function candidate_harmonics(ft::FFTFile, r::Real, nharm::Integer; m::Integer=64)
+function candidate_harmonics(ft::FFTFile, r::Real, nharm::Integer; m::Integer=64,
+                             dips::Bool=false)
     nharm >= 1 || throw(ArgumentError("nharm must be >= 1"))
     iseven(m) || throw(ArgumentError("m must be even"))
 
@@ -69,7 +73,8 @@ function candidate_harmonics(ft::FFTFile, r::Real, nharm::Integer; m::Integer=64
         # or run past the available amplitudes; harmonics only get worse with h.
         rint = floor(Int, rh + 1e-15) + 1               # 0-based bin index (as in Python)
         (rint - m2 >= 0 && rint + m2 <= namps && rh < Nhalf) || break
-        push!(amps, fourier_interp(rh, ft.amps, m))
+        a = fourier_interp(rh, ft.amps, m)
+        push!(amps, dips ? -a : a)
     end
     return amps
 end
@@ -130,7 +135,7 @@ end
 
 """
     remove_periodic(ft, cands; nlow=4, minharm=7, ratio=8.0, mindiv=5,
-                    keepfrac=0.7) -> Vector{Candidate}
+                    keepfrac=0.7, dips=false) -> Vector{Candidate}
 
 Drop candidates whose refolded profile is a comb of many identical peaks.
 
@@ -153,7 +158,8 @@ its harmonics, or RFI — landing on a high harmonic of a slow trial, and they
 light up many slow trials at once, which harmonic collapse does not catch
 because the trials are not harmonically related to each other in the `numharm`
 sense.  Candidates with `nharm < minharm` cannot qualify and are kept.  Keeps
-the input order.
+the input order.  `dips=true` refolds the negated amplitudes, so a `--dips`
+candidate is judged on the boxcar its search scored.
 
 The C port's `cs_remove_periodic()` (PRESTO, `src/cs_search.c`), same rule and
 same defaults.
@@ -161,11 +167,11 @@ same defaults.
 function remove_periodic(ft::FFTFile, cands::AbstractVector{Candidate};
                          nlow::Integer=PERIODIC_NLOW, minharm::Integer=PERIODIC_MINHARM,
                          ratio::Real=PERIODIC_RATIO, mindiv::Integer=PERIODIC_MINDIV,
-                         keepfrac::Real=PERIODIC_KEEPFRAC)
+                         keepfrac::Real=PERIODIC_KEEPFRAC, dips::Bool=false)
     keep = trues(length(cands))
     for (i, c) in enumerate(cands)
         (c.nharm >= minharm && c.r > 0) || continue
-        amps = candidate_harmonics(ft, c.r, c.nharm)
+        amps = candidate_harmonics(ft, c.r, c.nharm; dips=dips)
         lowmax, topmax, toph = 0.0, 0.0, 0
         for (h, a) in enumerate(amps)
             pw = abs2(a)
@@ -240,7 +246,7 @@ function measure_ducy(ft::FFTFile, cands::AbstractVector{Candidate},
     for (i, c) in enumerate(cands)
         ducy = NaN
         if c.nharm >= 1 && c.r > 0
-            prof = candidate_profile(ft, c.r, c.nharm; m=m)
+            prof = candidate_profile(ft, c.r, c.nharm; m=m, dips=params.dips)
             # `candidate_profile` truncates at Nyquist, so the profile can be
             # shorter than 2*nharm; the duty cycle is relative to what it returns.
             if length(prof) >= 2

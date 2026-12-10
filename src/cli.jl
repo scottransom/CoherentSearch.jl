@@ -91,6 +91,9 @@ function parse_cmdline(argv)
         "--deep"
             help = "Deep pass for slow pulsars with very narrow pulses (duty cycles below ~1%), which the default 120-bin profiles do not resolve: --nharms 120 --maxdecim 12 --hifreq 5 unless those are given.  Costs roughly a third of the default search.  Candidates go to <fftfile without .fft>_deep.cohout, so it can run beside a default search of the same file; if that search's <fftfile>.cohout exists, deep candidates harmonically related to a stronger candidate in it are dropped (unless --noharmremove).  So run --deep after a default search"
             action = :store_true
+        "--dips"
+            help = "Search for negative-going boxcars (dips: transits, eclipses) instead of pulses.  Every interpolated amplitude is negated, which inverts every folded profile, so the S/N is that of the dip; it costs nothing extra.  Candidates go to <fftfile without .fft>_dips.cohout (_dips_deep.cohout with --deep), so a pulse search of the same file is not overwritten, and plots show the dips as dips"
+            action = :store_true
         "--nharms", "-n"
             help = "Number of harmonics to sum (default 60, or 120 with --deep). 60 is composite, so it decimates evenly by 2,3,4,5,6"
             arg_type = Int
@@ -255,6 +258,7 @@ function main(argv)
         decimations = decimations,
         precision = Symbol(a["precision"]),
         sigma = Symbol(a["sigma"]),
+        dips = a["dips"],
     )
 
     # `--gpu` loads CUDA.jl on demand.  It is a WEAK dependency, so it is not in
@@ -332,9 +336,10 @@ function main(argv)
     for (i, path) in enumerate(fftfiles)
         nfiles > 1 && @info "File $i of $nfiles" file=path
         ft = FFTFile(path)
-        outfile = output_path(path, a["outputfilenm"], outdir, nfiles; deep = deep)
+        outfile = output_path(path, a["outputfilenm"], outdir, nfiles; deep = deep,
+                              dips = params.dips)
         cands = search_one(ft, params, a, cache, backend; outfile = outfile)
-        write_candidates(cands, outfile, a["threshold"])
+        write_candidates(cands, outfile, a["threshold"]; dips = params.dips)
         if a["plot"] && !isempty(cands)
             push!(toplot, (ft, cands, plot_stem(a["plotstem"], outfile, path)))
         end
@@ -360,26 +365,30 @@ end
 
 Resolve where one file's candidates go.  A lone input file with neither `-o` nor
 `--outdir` keeps the historical behaviour of writing to stdout (signalled by an
-empty string).  Otherwise the name is `<fftfile stripped of .fft>.cohout`, beside
-the input or in `outdir`.
+empty string).  Otherwise the name is [`cohout_path`](@ref)'s, beside the input
+or in `outdir`.
 """
-function output_path(fftfile, outputfilenm, outdir, nfiles; deep::Bool = false)
+function output_path(fftfile, outputfilenm, outdir, nfiles; deep::Bool = false,
+                     dips::Bool = false)
     if nfiles == 1 && isempty(outdir)
         return outputfilenm          # "" ⇒ stdout, as before
     end
-    return cohout_path(fftfile, outdir; deep = deep)
+    return cohout_path(fftfile, outdir; deep = deep, dips = dips)
 end
 
 """
-    cohout_path(fftfile, outdir; deep=false) -> String
+    cohout_path(fftfile, outdir; deep=false, dips=false) -> String
 
-`<fftfile stripped of .fft>.cohout` (or `_deep.cohout`), beside the input or in
-`outdir` if that is non-empty.
+`<fftfile stripped of .fft>.cohout`, with `_dips` and then `_deep` inserted
+before the extension for a `--dips` and a `--deep` search (`X_dips_deep.cohout`
+for both), beside the input or in `outdir` if that is non-empty.  The `_dips`
+tag keeps a dips search from overwriting a pulse search of the same file, and
+lets `--deep --dips` find the matching default dips search.
 """
-function cohout_path(fftfile, outdir; deep::Bool = false)
+function cohout_path(fftfile, outdir; deep::Bool = false, dips::Bool = false)
     stem = first(splitext(fftfile))  # keeps the directory of the input
     isempty(outdir) || (stem = joinpath(outdir, basename(stem)))
-    return string(stem, deep ? "_deep.cohout" : ".cohout")
+    return string(stem, dips ? "_dips" : "", deep ? "_deep.cohout" : ".cohout")
 end
 
 
@@ -418,7 +427,7 @@ function search_one(ft::FFTFile, params::SearchParams, a, cache::SearchCache,
     # above the deep band).  That search's candidates are wherever it would
     # have written them by default.
     if a["deep"] && !a["noharmremove"]
-        refnm = cohout_path(ft.path, a["outdir"])
+        refnm = cohout_path(ft.path, a["outdir"]; dips = params.dips)
         if abspath(refnm) != abspath(outfile) && isfile(refnm)
             n0 = length(cands)
             cands = remove_harmonics_of(cands, read_cohout(refnm, ft.T);
@@ -451,11 +460,22 @@ function search_one(ft::FFTFile, params::SearchParams, a, cache::SearchCache,
 end
 
 """
-    write_candidates(cands, outfile, threshold)
+    DIPS_MARKER
+
+First line of a `--dips` `.cohout` (PRESTO's `coherentsearch -dips` writes the
+same line).  The S/N and duty cycle in such a file are those of the dip.
+"""
+const DIPS_MARKER = "# Dips search (--dips): S/N and Ducy are those of negative-going boxcars"
+
+"""
+    write_candidates(cands, outfile, threshold; dips=false)
 
 Write the candidate table to `outfile`, or to stdout when `outfile` is empty.
+A `--dips` table starts with the comment line [`DIPS_MARKER`](@ref), which every
+`.cohout` reader skips and PRESTO's `coherentsearch -rewrite` keeps.
 """
-function write_candidates(cands::Vector{Candidate}, outfile::AbstractString, threshold)
+function write_candidates(cands::Vector{Candidate}, outfile::AbstractString, threshold;
+                          dips::Bool = false)
     # Fixed-width columns; %.12g keeps at least 12 significant figures for the
     # frequency and period at any magnitude (fast pulsars have very short periods,
     # where a fixed number of decimal places would lose precision).
@@ -472,7 +492,7 @@ function write_candidates(cands::Vector{Candidate}, outfile::AbstractString, thr
                       i, c.metric, c.freq, 1000.0 / c.freq, c.nharm,
                       isnan(c.ducy) ? "-" : @sprintf("%.2f", 100 * c.ducy))
              for (i, c) in enumerate(cands)]
-    outlines = vcat(header, lines)
+    outlines = vcat(dips ? [DIPS_MARKER] : String[], header, lines)
     if isempty(outfile)
         foreach(println, outlines)
         println(stderr, "# $(length(cands)) candidates above threshold $(threshold)")

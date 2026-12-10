@@ -433,3 +433,60 @@ end
         @test any(c -> isapprox(c.r, 105; atol = 1), read_cohout(deepout, T))
     end
 end
+
+# ---------------------------------------------------------------------------
+# --dips: search for negative-going boxcars (transits, eclipses).  The sign
+# rides on the interpolation prefactor, and IEEE negation is exact, so a dips
+# search must equal a normal search of the negated file BIT FOR BIT -- the pin.
+# ---------------------------------------------------------------------------
+@testset "--dips: a dips search IS a search of the negated file" begin
+    mktempdir() do dir
+        # A narrow dip at r0: harmonics 1..16 equal and all of phase pi.
+        p, T = write_noise_fft(dir, "dip"; seed = 5)
+        r0, a = 400, 8.0f0
+        amps = reinterpret(ComplexF32, read(p))
+        for h in 1:16
+            amps[h * r0 + 1] -= ComplexF32(a, 0)
+        end
+        write(p, amps)
+        pn = joinpath(dir, "neg.fft")
+        write(pn, -amps)
+        cp(joinpath(dir, "dip.inf"), joinpath(dir, "neg.inf"))
+        ft, ftn = FFTFile(p), FFTFile(pn)
+
+        nh = 16
+        pd = SearchParams(nharms = nh, decimations = decimation_set(nh, 4), dips = true)
+        pp = SearchParams(nharms = nh, decimations = decimation_set(nh, 4))
+        kw = (lofreq = 300 / T, hifreq = 500 / T, blocksize = 64, threshold = 5.0,
+              progress = :none, wisdom = false)
+        same(x, y) = length(x) == length(y) &&
+            all(c.r === d.r && c.metric === d.metric && c.nharm == d.nharm &&
+                isequal(c.ducy, d.ducy) for (c, d) in zip(x, y))
+
+        dips = search(ft, pd; kw...)
+        @test same(dips, search(ftn, pp; kw...))
+        @test any(c -> isapprox(c.r, r0; atol = 0.5), dips)
+        # The pulse search does not see the dip as a pulse at anything like its S/N.
+        best(cs) = maximum((c.metric for c in cs if isapprox(c.r, r0; atol = 0.5)); init = 0.0)
+        @test best(search(ft, pp; kw...)) < 0.5 * best(dips)
+        # The refold path (duty cycle, comb filter, plots) carries the same sign.
+        @test same(measure_ducy(ft, dips, pd), measure_ducy(ftn, dips, pp))
+        @test candidate_profile(ft, r0, nh; dips = true) == candidate_profile(ftn, r0, nh)
+        @test candidate_harmonics(ft, r0, nh; dips = true) == -candidate_harmonics(ft, r0, nh)
+
+        # The CLI: its own file name and a marker line every reader skips.
+        @test output_path("/d/obs.fft", "", "", 2; dips = true) == "/d/obs_dips.cohout"
+        @test output_path("/d/obs.fft", "", "/o", 1; deep = true, dips = true) ==
+              "/o/obs_dips_deep.cohout"
+        with_logger(NullLogger()) do
+            main([p, "--dips", "--nharms", "16", "--maxdecim", "4", "--threshold", "5",
+                  "--lofreq", string(300 / T), "--hifreq", string(500 / T),
+                  "--blocksize", "64", "--noprogress", "--nowisdom", "--outdir", dir])
+        end
+        out = joinpath(dir, "dip_dips.cohout")
+        @test isfile(out) && !isfile(joinpath(dir, "dip.cohout"))
+        @test first(eachline(out)) == CoherentSearch.DIPS_MARKER
+        got = read_cohout(out, T)
+        @test !isempty(got) && isapprox(got[1].r, r0; atol = 0.5)
+    end
+end

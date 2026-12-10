@@ -525,6 +525,28 @@ julia --project=. -t auto bin/coherent_search.jl --outdir cands --deep *_red.fft
 `bin/sift_candidates.py` reads the `_deep.cohout` files too and flags their
 signals `deep` (`--no-deep` ignores them).
 
+### Searching for dips (transits and eclipses)
+
+`--dips` searches for negative-going boxcars instead of pulses. Folding is
+linear, so negating every interpolated Fourier amplitude inverts every folded
+profile, and the unchanged boxcar search then finds dips. The sign is applied to
+the interpolation prefactor, which is tabulated once per file, so a dips search
+costs exactly as much as a pulse search. It is also exact: a `--dips` search
+gives the same candidates, bit for bit, as a pulse search of the negated `.fft`.
+The reported S/N and duty cycle are those of the dip, and `--plot` draws each
+dip going down, centred at phase 0.5. Candidates go to
+`<fftfile without .fft>_dips.cohout` (`_dips_deep.cohout` with `--deep`), whose
+first line marks them as a dips search, so a pulse search of the same file is
+not overwritten. `bin/sift_candidates.py` skips `_dips` files when given a
+directory; name them explicitly to sift them. PRESTO's `coherentsearch -dips`
+does the same.
+
+The narrowest boxcar is one profile bin, so the default 120-bin profiles resolve
+duty cycles down to about 1%. Narrower dips, such as the transits of
+long-period planets, need a larger `--nharms` or `--deep`. The analytic noise
+scale assumes a white, normalised `.fft`, so detrend stellar variability first
+or use `--sigma measured`.
+
 ### Candidate output format
 
 ```
