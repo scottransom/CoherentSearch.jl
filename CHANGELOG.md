@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (the version of the revised paper)
+## 1.1.0 (unreleased; the version of the revised paper)
 
 Fixed:
 
