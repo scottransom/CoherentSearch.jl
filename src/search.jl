@@ -414,14 +414,16 @@ fold also sums harmonics `H₂ₖ+1 … Hₖ`.  That makes the two corners of th
 What survives is the diagonal: deep fold ↔ narrow boxcar, shallow fold ↔ wide
 boxcar.  Keeping `2 ≤ W ≤ _LADDER_WMAX`, plus `W = 1` on the deepest fold and
 the full tail on the shallowest, is 25 of 38 `(k, W)` pairs at the defaults —
-**0.65× the boxcar scan work at 0.00% worst-case S/N loss**.
+**0.61× the boxcar sums (bins × widths) for under 1% of the S/N**.
 
-**The loss is zero for smooth pulses, which is the only case that matters.**
-Verified numerically (`compare/`-adjacent Monte Carlo, 2026-08-16) over Gaussian,
-scattered-Gaussian (τ = 0.5–2 × duty), two-component and interpulse profiles at
-60 duty cycles from 0.6% to 33%: the pruned bank's best matched-filter
-efficiency equals the full bank's everywhere, and the retained set is a strict
-superset of the greedy zero-loss optimum.  A *boxcar-shaped* signal would lose
+**The loss is negligible for smooth pulses, which is the only case that matters,
+as long as every fold covers the band** ([`base_grid_start`](@ref) sees to that).
+`bench/ladder_pruning_loss.jl` compares the pruned and full banks, noise-free and
+averaged over sub-bin pulse phase, for Gaussian, scattered-Gaussian (τ = 0.5–2 ×
+FWHM), two-component and interpulse profiles at 60 duty cycles from 0.5% to 35%:
+the S/N lost averages 0.07–0.15% and is at most 0.4% for a Gaussian pulse and 0.8%
+for any of them.  (An earlier version of this note said 0.00%, which ignored the
+sub-bin phase.)  A *boxcar-shaped* signal would lose
 up to 8%, but a boxcar is the filter we use because its noise statistics are
 tractable, not a profile any pulsar has.
 

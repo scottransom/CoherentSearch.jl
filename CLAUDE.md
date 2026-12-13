@@ -822,8 +822,9 @@ re-deriving them.
   only where `k·rf ∈ [lofreq, hifreq]`; chunks no rung scores are skipped. Cost:
   +0.18% work at the bench config; a narrow band far from zero pays up to
   `Σₖ 1/k` (measured 1.98 → 2.78 s wall on 10–11 Hz). **The "0.00% loss" below
-  is also suspect** even with every rung running (~1.6–2% at 10–20% duty once
-  sub-bin phase is modelled) — re-derive before quoting it (referee plan F5).
+  ignored sub-bin phase**; re-derived 2026-12-13 (`bench/ladder_pruning_loss.jl`)
+  with every rung running it is 0.07–0.15% on average, at most 0.4% for a
+  Gaussian pulse and 0.8% for any shape tried. The scan work is 0.61x, not 0.65x.
 - **Done (2026-08-16): the ladder's redundant `(k, W)` corners are pruned —
   1.07x at `-t 1`, no measurable sensitivity cost** (`ladder_boxcar_widths`).
   A `W`-bin boxcar on an `M`-bin profile weights harmonic `h` by the Dirichlet
@@ -1556,30 +1557,16 @@ strictly dominated for a while and was still costing something to carry.
   production one (equivalence-faithful). Previously both were the same accidental
   constant, which would have started lying silently the moment either moved.
 
-## Known follow-up: the test signal is too bright
+## The test fixture is generated (2026-12-13)
 
-`../coherent_search/examples/harmonics_hi.fft` (the 10.0123456789123 Hz fake
-pulsar, `T = 1000 s`) is far stronger than anything a search would really face,
-and its harmonic content runs well past harmonic 60. That is what makes the
-default `--nharms 60` search report it at **11f rather than f**: folded at 11f it
-scores 31.92 against the fundamental's 28.97, so harmonic collapse — which keeps
-the strongest family member — quite correctly picks the harmonic. Real
-observations do not behave this way (scattering and finite time resolution bound
-the harmonic content), so this is a property of the test fixture, not a defect.
-
-**The fix is to regenerate the fixture fainter**, in the sibling Python repo.
-Before doing that, note what leans on its brightness:
-
-- Several `test/test_search.jl` pins assert `!isempty(cands)` at `threshold=8.0`
-  over 9.5–10.5 Hz; a much fainter signal could drop below and turn them into
-  flaky tests rather than failing ones.
-- `test_search.jl` also pins the chunk-size drift and duplicate/harmonic-collapse
-  behaviour on this signal, and `crossval/` uses it as the default `COHERENT_FFT`.
-  The oracle regenerates its reference arrays from whatever file it is given, so
-  the cross-validation itself is indifferent to the change.
-
-So: regenerate, then re-check those thresholds deliberately rather than nudging
-them until green.
+`test/fixtures.jl` writes the 10.0123456789123 Hz fake pulsar (T = 1000 s, 2%
+duty, matched-filter S/N 30) into a temporary directory, raw and normalised, so
+the suite needs no sibling repo. Before that a fresh clone FAILED (529 pass, 1
+fail, 6 errors), which the AJ referee half-noticed. Many of the data tests run on
+the raw, un-normalised file, where every trial clears the threshold, so they pin
+arithmetic and not detection; the detection claims are the ones on
+`EXAMPLE_FFT_RED`. `crossval/` still defaults to the sibling repo's brighter
+`examples/harmonics_hi.fft` and does not care what is in it.
 
 ## Environment gotchas (Julia 1.12)
 

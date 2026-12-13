@@ -29,7 +29,11 @@ In short:
   the configuration matched to our frequency coverage and work (~1.7x); PRESTO's
   `accelsearch` detects 42%. Against riptide's recommended configuration our
   whole lead comes from a lower threshold at the same false-alarm rate, not from
-  recovering more signal. See `docs/comparison_points.md`, and read its caveats
+  recovering more signal. Most of that threshold difference is how riptide
+  (through 0.2.7) scales its noise after downsampling
+  ([riptide #14](https://github.com/v-morello/riptide/issues/14), with a fix on
+  the way). With a corrected riptide, its recommended configuration detects 70%
+  of a 3,196-realization subset against our 77%. See `docs/comparison_points.md`, and read its caveats
   before quoting any of this.
 - **A calculable false-alarm rate.** The input FFT is normalized, so the noise
   in every reconstructed profile is known in closed form rather than estimated,
@@ -1049,6 +1053,9 @@ but itself and `bench/gpu_probe.jl`.
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
+The suite needs no data files: `test/fixtures.jl` generates the simulated pulsar
+it searches (10.0123 Hz in 1000 s of white noise).
+
 Every GPU test is **skipped** in that environment, because CUDA is a weak
 dependency and `--project=.` does not have it — the run says so rather than
 passing silently. To include them, use the environment from the GPU section:
@@ -1071,7 +1078,7 @@ julia --project=crossval crossval/crossval_accuracy.jl FILE.fft
 julia --project=crossval -t auto crossval/crossval_speed.jl FILE.fft
 ```
 
-On the bundled `harmonics_hi.fft` test pulsar (10.0123 Hz) the accuracy check
+On the Python repository's `harmonics_hi.fft` test pulsar (10.0123 Hz) the accuracy check
 agrees with Python to ~1e-16 relative, confirming the indexing and FFT
 conventions are correct.
 

@@ -4,10 +4,8 @@ using Random
 
 # The optimised chunk/plan-caching path must agree with the simple reference
 # `block_metrics` (which is itself pinned to the Python oracle to ~1e-15), and
-# must actually detect the 10.0123 Hz test pulsar.  These run only when the
-# example data from the sibling Python repo is present.
-const EXAMPLE_FFT = joinpath(@__DIR__, "..", "..", "coherent_search",
-                             "examples", "harmonics_hi.fft")
+# must actually detect the 10.0123 Hz test pulsar, which `fixtures.jl` generates.
+include("fixtures.jl")          # EXAMPLE_FFT, EXAMPLE_FFT_RED
 
 # Tolerance for the optimised-vs-reference equivalence pins.  The profile stage's
 # precision is a runtime choice (`SearchParams.precision`), and since 2026-08-24
@@ -377,7 +375,7 @@ end
     end
 end
 
-if isfile(EXAMPLE_FFT)
+begin                           # everything here reads the generated test pulsar
     ft = FFTFile(EXAMPLE_FFT)
 
     @testset "optimised path reproduces the exact-kernel reference" begin
@@ -1054,8 +1052,6 @@ if isfile(EXAMPLE_FFT)
         # Normalizing must not perturb the *measurement* pass: the pulsar is found.
         @test !isempty(cands)
     end
-else
-    @info "Skipping search data tests; example file not found" EXAMPLE_FFT
 end
 
 @testset "boxcar_best_width recovers the width behind the metric" begin
@@ -1164,17 +1160,16 @@ end
 end
 
 # The analytic scale is a statement about a NORMALISED FFT, so it must be tested
-# on the dereddened fixture; `EXAMPLE_FFT` is the raw one, whose amplitudes are
+# on `EXAMPLE_FFT_RED`; `EXAMPLE_FFT` is the raw one, whose amplitudes are
 # ~1000x larger (see the "requires a normalised FFT" testset below).
-const EXAMPLE_FFT_RED = joinpath(@__DIR__, "..", "..", "coherent_search",
-                                 "examples", "harmonics_hi_red.fft")
-
-@testset "analytic sigma tracks the measured one on real data" begin
+@testset "analytic sigma tracks the measured one" begin
     ft = FFTFile(EXAMPLE_FFT_RED)
     nharms = 60
     params = SearchParams(nharms = nharms, m = 16, precision = :f64,
                           decimations = decimation_set(nharms, 6))
-    Nprof = 512
+    # Enough trials for the measured scale to be good to the tolerance: over 12 noise
+    # seeds the k = 6 ratio scatters by 1.7% at 512 trials and 0.65% at 4096.
+    Nprof = 4096
     r_lo = 3000.0                        # r*nharms = 180000 < N/2 = 500000
     ws = CoherentSearch.Workspace(params, Nprof)
     dplans = build_direct_plans(params, r_lo)
@@ -1197,8 +1192,8 @@ const EXAMPLE_FFT_RED = joinpath(@__DIR__, "..", "..", "coherent_search",
         ana = CoherentSearch._analytic_sigma(ws.filled, k, Hk)
         # The residual is dominated by the interpolation truncation (0.203/(2m)
         # = 0.64% at m=16, in the direction of the analytic value being HIGH),
-        # plus whatever the real data's normalisation does not deliver.  3% is
-        # the budget; a broken formula misses by sqrt(nbins)-sized factors.
+        # plus the measured scale's own ~0.7% sampling error.  3% is the budget;
+        # a broken formula misses by sqrt(nbins)-sized factors.
         @test isapprox(ana, exact; rtol = 0.03)
     end
 end

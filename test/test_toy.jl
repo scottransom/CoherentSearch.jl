@@ -18,8 +18,8 @@ using Random
 include(joinpath(@__DIR__, "..", "bin", "toy_coherent_search.jl"))
 using .ToyCoherentSearch
 
-const TOY_EXAMPLE_FFT = joinpath(@__DIR__, "..", "..", "coherent_search",
-                                 "examples", "harmonics_hi_red.fft")
+include("fixtures.jl")          # EXAMPLE_FFT_RED, the generated test pulsar
+const TOY_EXAMPLE_FFT = EXAMPLE_FFT_RED
 
 # A synthetic observation whose Fourier amplitudes are exactly the normalised
 # white noise the analytic sigma assumes: |A|^2 has mean 1, so Re and Im each
