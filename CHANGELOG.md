@@ -1,6 +1,10 @@
 # Changelog
 
-## 1.1.0 (unreleased; the version of the revised paper)
+## 1.1.0 (2026-12-14)
+
+The version of the revised paper. The Monte Carlo results, the Parkes test
+observation, and the scripts for the figures are at
+[10.5281/zenodo.25181976](https://doi.org/10.5281/zenodo.25181976).
 
 Fixed:
 

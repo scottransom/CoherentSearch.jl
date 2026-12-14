@@ -8,8 +8,8 @@ abstract: >-
   them, and matched-filtering the profile against a bank of boxcar templates.
   Multi-threaded on CPUs, with an optional CUDA GPU backend.
 type: software
-version: 1.0.0
-date-released: 2026-10-08
+version: 1.1.0
+date-released: 2026-12-14
 license: MIT
 doi: 10.5281/zenodo.23236386
 repository-code: "https://github.com/scottransom/CoherentSearch.jl"
